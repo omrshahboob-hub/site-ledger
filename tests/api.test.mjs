@@ -37,7 +37,7 @@ before(async () => {
   const c = new pg.Client({ connectionString: DB }); await c.connect();
   await c.query('DROP SCHEMA public CASCADE; CREATE SCHEMA public;'); await c.end();
   dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sl-test-'));
-  srv = spawn(process.execPath, ['server.js'], { cwd: path.join(import.meta.dirname, '..'), env: { ...process.env, DATABASE_URL: DB, PORT: String(PORT), DATA_DIR: dataDir, OWNER_EMAIL: 'owner@test.qa', OWNER_INITIAL_PASSWORD: OWNER_PW, RATE_PER_MIN: '100000', BACKUP_EVERY_HOURS: '0', ANTHROPIC_API_KEY: '', TELEGRAM_BOT_TOKEN: '' }, stdio: ['ignore', 'pipe', 'pipe'] });
+  srv = spawn(process.execPath, ['server.js'], { cwd: path.join(import.meta.dirname, '..'), env: { ...process.env, DATABASE_URL: DB, PORT: String(PORT), DATA_DIR: dataDir, OWNER_EMAIL: 'owner@test.qa', OWNER_INITIAL_PASSWORD: OWNER_PW, RATE_PER_MIN: '100000', FILE_STORAGE: process.env.FILE_STORAGE || '', BACKUP_EVERY_HOURS: '0', ANTHROPIC_API_KEY: '', TELEGRAM_BOT_TOKEN: '' }, stdio: ['ignore', 'pipe', 'pipe'] });
   let log = ''; srv.stdout.on('data', d => { log += d; }); srv.stderr.on('data', d => { log += d; });
   for (let i = 0; i < 100; i++) { try { if ((await fetch(B + '/healthz')).ok) return; } catch (e) { /* not yet */ } await new Promise(r => setTimeout(r, 150)); }
   throw new Error('server did not start\n' + log);

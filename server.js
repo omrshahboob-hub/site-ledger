@@ -288,10 +288,11 @@ app.post('/api/files', ...co, (req, res, next) => {
       for (const f of files) {
         const name = fileName(f);
         const sha = await new Promise((ok, ko) => { const h = crypto.createHash('sha256'); fs.createReadStream(f.path).on('data', d => h.update(d)).on('end', () => ok(h.digest('hex'))).on('error', ko); });
-        const id = uid();
+        const id = uid(), inDb = D.filesInDb();
         await exec(`INSERT INTO files(id,company_id,project_id,name,stored,mime,size,sha256,category,ref_col,ref_id,note,uploaded_by,uploaded_by_name)
-          VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)`, [id, req.company.id, pid, name, f.filename, String(f.mimetype).slice(0, 100), f.size, sha,
+          VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)`, [id, req.company.id, pid, name, inDb ? 'db' : f.filename, String(f.mimetype).slice(0, 100), f.size, sha,
           String(req.body.category || 'other').slice(0, 60), refCol, refId, String(req.body.note || '').slice(0, 500), req.user.id, req.user.name || req.user.email]);
+        if (inDb) { await exec('INSERT INTO file_blobs(file_id,data) VALUES($1,$2)', [id, await fs.promises.readFile(f.path)]); fs.unlink(f.path, () => {}); }
         await audit({ company_id: req.company.id, user: req.user, action: 'file_upload', col: 'files', rec_id: id, after: { name, size: f.size, category: req.body.category }, ip: ip(req) });
         ids.push(id);
       }
@@ -302,11 +303,16 @@ app.post('/api/files', ...co, (req, res, next) => {
 app.get('/api/files/:id', ...co, wrap(async (req, res) => {
   const f = await one('SELECT * FROM files WHERE id=$1 AND company_id=$2', [req.params.id, req.company.id]);
   if (!f || (f.project_id && !canSeeProject(req.user, f.project_id))) throw fail(404, 'الملف غير موجود.', 'File not found.');
-  const p = path.join(DATA, 'uploads', req.company.id, f.stored);
-  if (!fs.existsSync(p)) throw fail(404, 'الملف غير موجود على الخادم.', 'File is missing on the server.');
   res.setHeader('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent(f.name)}`);
   res.setHeader('Content-Type', 'application/octet-stream');
   res.setHeader('Cache-Control', 'private, no-store');
+  if (f.stored === 'db') {
+    const b = await one('SELECT data FROM file_blobs WHERE file_id=$1', [f.id]);
+    if (!b) throw fail(404, 'الملف غير موجود على الخادم.', 'File is missing on the server.');
+    return res.end(b.data);
+  }
+  const p = path.join(DATA, 'uploads', req.company.id, f.stored);
+  if (!fs.existsSync(p)) throw fail(404, 'الملف غير موجود على الخادم.', 'File is missing on the server.');
   res.sendFile(p);
 }));
 app.delete('/api/files/:id', ...co, needPerm('archiveFiles'), wrap(async (req, res) => {
@@ -433,9 +439,17 @@ async function sendReport(req, res, model, base) {
     res.setHeader('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'; font-src data:; img-src data:");
     return res.end(html);
   }
+  let pdf;
+  try { pdf = await PDF.htmlToPdf(html, { landscape: model.landscape }); }
+  catch (e) {
+    console.error('[pdf] falling back to HTML:', e.message);
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    res.setHeader('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'; font-src data:; img-src data:");
+    return res.end(html);
+  }
   res.setHeader('Content-Type', 'application/pdf');
   res.setHeader('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent(safe + '.pdf')}`);
-  res.end(await PDF.htmlToPdf(html, { landscape: model.landscape }));
+  res.end(pdf);
 }
 app.get('/api/ipc/:id/export', ...co, wrap(async (req, res) => {
   const r = await getRec(req, 'ipcs', req.params.id);
