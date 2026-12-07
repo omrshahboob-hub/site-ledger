@@ -156,7 +156,7 @@
     opts = opts || {};
     if (!rows.length) return h('div', { class: 'empty' }, opts.empty || t('لا توجد بيانات.'));
     return h('div', { class: 'tbl-wrap' }, h('table', { class: 'tbl' + (opts.compact ? ' compact' : '') },
-      h('thead', null, h('tr', null, cols.map(c => h('th', { class: c.n ? 'n' : '', style: c.w ? `min-width:${c.w}px` : null }, c.l)))),
+      cols.some(c => c.l) ? h('thead', null, h('tr', null, cols.map(c => h('th', { class: c.n ? 'n' : '', style: c.w ? `min-width:${c.w}px` : null }, c.l)))) : null,
       h('tbody', null, rows.map((r, i) => h('tr', { class: opts.rowClass ? opts.rowClass(r) || '' : '' }, cols.map(c => h('td', { class: (c.n ? 'n ' : '') + (c.cls || '') }, c.v(r, i)))))),
       opts.foot ? h('tfoot', null, h('tr', null, cols.map((c, i) => h('td', { class: c.n ? 'n' : '' }, opts.foot[i] ?? '')))) : null));
   }

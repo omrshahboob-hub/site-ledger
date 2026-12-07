@@ -84,6 +84,37 @@ async function checkRefs(req, data, pid) {
   // linked items must belong to the same company (and project for BOQ)
   if (data.boqId) { const b = await one("SELECT 1 FROM records WHERE id=$1 AND company_id=$2 AND col='boq' AND project_id=$3", [data.boqId, req.company.id, pid]); if (!b) throw fail(400, 'البند المرتبط غير موجود في هذا المشروع.', 'The linked BOQ item is not in this project.'); }
   if (data.subId) { const s = await one("SELECT 1 FROM records WHERE id=$1 AND company_id=$2 AND col='subs'", [data.subId, req.company.id]); if (!s) throw fail(400, 'المقاول الباطن غير موجود.', 'Subcontractor not found.'); }
+  if (data.equipmentId) { const e = await one("SELECT 1 FROM records WHERE id=$1 AND company_id=$2 AND col='equipment' AND project_id=$3", [data.equipmentId, req.company.id, pid]); if (!e) throw fail(400, 'المعدة غير موجودة في هذا المشروع.', 'Equipment not found in this project.'); }
+  if (data.assigneeId) { const u = await one('SELECT name, email FROM users WHERE id=$1 AND company_id=$2 AND active', [data.assigneeId, req.company.id]); if (!u) throw fail(400, 'المستخدم غير موجود.', 'User not found.'); data.assigneeName = u.name || u.email; }
+  for (const k of ['meetingId', 'docId', 'voId']) if (data[k]) { const r = await one('SELECT 1 FROM records WHERE id=$1 AND company_id=$2 AND project_id=$3', [data[k], req.company.id, pid]); if (!r) throw fail(400, 'السجل المرتبط غير موجود.', 'Linked record not found.'); }
+}
+// records the system writes by itself (costs from deliveries, invoices from certificates…)
+async function autoRecord(req, col, pid, data, c) {
+  const id = uid();
+  data = { ...data, projectId: pid, auto: true, byName: 'System' };
+  await exec('INSERT INTO records(id,company_id,col,project_id,data,created_by) VALUES($1,$2,$3,$4,$5,$6)', [id, req.company.id, col, pid, JSON.stringify(data), 'system'], c);
+  await audit({ company_id: req.company.id, user: { id: 'system', name: 'System' }, action: 'create', col, rec_id: id, after: data, ip: ip(req) }, c);
+  return id;
+}
+async function afterWrite(req, col, before, after, pid, recId, c) {
+  if (col === 'procurement') {
+    const dq = C.num(after.qtyDelivered) - C.num(before && before.qtyDelivered);
+    if (dq > 0 && after.status !== 'cancelled') {
+      const amount = Math.round(dq * C.num(after.unitPrice) * 100) / 100;
+      if (amount) await autoRecord(req, 'costs', pid, { date: C.todayISO(), category: 'material', boqId: after.boqId || null, amount, party: after.supplier || '', ref: after.poNo || '', note: `${after.material || ''} · ${dq} ${after.unit || ''}`, sourceId: recId }, c);
+      await autoRecord(req, 'stock', pid, { date: C.todayISO(), material: after.material || '', unit: after.unit || '', qty: dq, move: 'in', boqId: after.boqId || null, ref: after.poNo || '', party: after.supplier || '', note: 'PO', sourceId: recId }, c);
+    }
+  }
+  if (col === 'equiplogs' && !before) {
+    const eq = await one("SELECT data FROM records WHERE id=$1 AND company_id=$2", [after.equipmentId, req.company.id], c);
+    if (eq && eq.data.ownership === 'rented') {
+      const h = C.num(after.hours), amount = Math.round((C.num(eq.data.rateHour) ? h * C.num(eq.data.rateHour) : (h > 0 ? C.num(eq.data.rateDay) : 0)) * 100) / 100;
+      if (amount) await autoRecord(req, 'costs', pid, { date: after.date || C.todayISO(), category: 'equipment', amount, party: eq.data.supplier || '', ref: eq.data.code || '', note: `${eq.data.name} · ${h}h`, sourceId: recId }, c);
+    }
+  }
+  if (col === 'tasks' && after.status === 'done' && !(before && before.status === 'done') && !after.doneAt) {
+    await c.query('UPDATE records SET data=data || $1::jsonb WHERE id=$2', [JSON.stringify({ doneAt: C.todayISO() }), recId]);
+  }
 }
 
 // ---------- auth & account ----------
@@ -155,6 +186,7 @@ const colW = (req, res, next) => R.GENERIC_WRITE.includes(req.params.col) ? next
 
 app.get('/api/c/:col', ...co, colOk, wrap(async (req, res) => {
   const col = req.params.col, pid = req.query.projectId;
+  if (!R.canRead(req.user.role, col)) return res.json([]);
   let rows;
   if (R.PROJECT_SCOPED.includes(col)) {
     if (!pid || !canSeeProject(req.user, String(pid))) return res.json([]);
@@ -181,11 +213,16 @@ async function createRecord(req, col, body, c) {
   if (col === 'docs' && !data.ref) data.ref = await nextDocRef(req.company.id, pid, data.kind || 'other', c);
   data.byName = u.name || u.email;
   const id = uid();
+  if (col === 'vos' && !data.ref) data.ref = `${data.kind === 'claim' ? 'CLM' : 'VO'}-${String(await D.nextCounter(req.company.id, `${data.kind || 'vo'}:${pid}`, c)).padStart(3, '0')}`;
+  if (col === 'invoices') data.status = invStatus(data);
+  if (col === 'tasks' && !data.status) data.status = 'open';
   await exec('INSERT INTO records(id,company_id,col,project_id,data,created_by) VALUES($1,$2,$3,$4,$5,$6)',
     [id, req.company.id, col, col === 'projects' ? id : pid, JSON.stringify(data), u.id], c);
   await audit({ company_id: req.company.id, user: u, action: 'create', col, rec_id: id, after: data, ip: ip(req) }, c);
+  if (pid) await afterWrite(req, col, null, data, pid, id, c);
   return id;
 }
+const invStatus = d => d.status === 'cancelled' ? 'cancelled' : C.num(d.paid) <= 0 ? 'open' : C.num(d.paid) + 0.005 >= C.num(d.amount) ? 'paid' : 'partial';
 const DPRE = { letter_in: 'IN', letter_out: 'OUT', drawing: 'DWG', shop: 'SD', submittal: 'MS', rfi: 'RFI', ncr: 'NCR', wir: 'WIR', mir: 'MIR', mom: 'MOM', vo: 'VO', other: 'DOC' };
 async function nextDocRef(companyId, pid, kind, c) { const n = await D.nextCounter(companyId, `doc:${pid}:${kind}`, c); return `${DPRE[kind] || 'DOC'}-${String(n).padStart(3, '0')}`; }
 
@@ -196,7 +233,7 @@ app.post('/api/c/:col', ...co, colW, wrap(async (req, res) => {
 // many at once (BOQ paste from Excel, AI results)
 app.post('/api/c/:col/bulk', ...co, colW, wrap(async (req, res) => {
   const col = req.params.col, items = Array.isArray(req.body.items) ? req.body.items : [];
-  if (!['boq', 'entries', 'subs'].includes(col)) throw fail(400, 'غير مدعوم.', 'Not supported.');
+  if (!['boq', 'entries', 'subs', 'activities', 'costs', 'stock'].includes(col)) throw fail(400, 'غير مدعوم.', 'Not supported.');
   if (!items.length || items.length > 1000) throw fail(400, 'من 1 إلى 1000 سطر في المرة.', 'Send 1 to 1000 rows at a time.');
   const ids = await tx(async c => { const out = []; for (const it of items) out.push(await createRecord(req, col, { ...it, projectId: req.body.projectId || it.projectId }, c)); return out; });
   res.json({ ids });
@@ -215,8 +252,11 @@ app.patch('/api/c/:col/:id', ...co, colW, wrap(async (req, res) => {
     if (R.PROJECT_SCOPED.includes(col)) await checkRefs(req, patch, rec.project_id);
     if (col === 'entries') { const p = await checkProject(req, rec.project_id, c); checkLock(req, p, rec.data.date); if (patch.date) checkLock(req, p, patch.date); }
     if (col === 'entries' && 'status' in patch) { patch.approvedBy = u.id; patch.approvedByName = u.name || u.email; patch.approvedAt = new Date().toISOString(); }
+    if (col === 'tasks' && patch.assigneeId) await checkRefs(req, patch, rec.project_id);
+    if (col === 'invoices') patch.status = invStatus({ ...rec.data, ...patch });
     const before = {}; for (const k of Object.keys(patch)) before[k] = rec.data[k] ?? null;
     await c.query('UPDATE records SET data=data || $1::jsonb, updated_at=now(), version=version+1 WHERE id=$2', [JSON.stringify(patch), rec.id]);
+    if (rec.project_id && col !== 'projects') await afterWrite(req, col, rec.data, { ...rec.data, ...patch }, rec.project_id, rec.id, c);
     await audit({ company_id: req.company.id, user: u, action: col === 'entries' && 'status' in patch ? (patch.status === 'approved' ? 'approve' : patch.status === 'rejected' ? 'reject' : 'update') : 'update', col, rec_id: rec.id, before, after: patch, ip: ip(req) }, c);
   });
   res.json({ ok: true });
@@ -342,18 +382,50 @@ app.post('/api/ai/doc', ...co, memUpload.single('image'), wrap(async (req, res) 
   res.json({ doc: await AI.parseDoc({ text: req.body.text, image: imgOf(req), project, boq, today: C.todayISO(), companyId: req.company.id, kinds: R.DOC_KINDS, statuses: R.DOC_STATUS }) });
 }));
 
+// ---------- schedule import (Primavera P6 .xer) ----------
+const XER = require('./lib/xer');
+const xerUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 30 * 1024 * 1024, files: 1 } });
+app.post('/api/schedule/import', ...co, needPerm('schedule'), xerUpload.single('file'), wrap(async (req, res) => {
+  const pid = String(req.body.projectId || ''); await checkProject(req, pid);
+  if (!req.file) throw fail(400, 'اختر ملف XER.', 'Choose an XER file.');
+  let parsed;
+  try { parsed = XER.readXer(req.file.buffer.toString('utf8')); }
+  catch (e) { throw fail(400, 'الملف مش XER صالح من Primavera.', 'This is not a valid Primavera XER file.'); }
+  const replace = req.body.mode !== 'merge';
+  const n = await tx(async c => {
+    const existing = await q("SELECT id, data FROM records WHERE company_id=$1 AND col='activities' AND project_id=$2 AND NOT archived", [req.company.id, pid], c);
+    const byCode = Object.fromEntries(existing.map(r => [r.data.code, r]));
+    if (replace) for (const r of existing) await c.query('UPDATE records SET archived=TRUE, updated_at=now() WHERE id=$1', [r.id]);
+    let count = 0;
+    for (const a of parsed.activities) {
+      const data = R.clean('activities', a);
+      const old = !replace && byCode[a.code];
+      if (old) { delete data.blStart; delete data.blFinish; await c.query('UPDATE records SET data=data || $1::jsonb, updated_at=now(), version=version+1 WHERE id=$2', [JSON.stringify(data), old.id]); }
+      else await exec('INSERT INTO records(id,company_id,col,project_id,data,created_by) VALUES($1,$2,$3,$4,$5,$6)', [uid(), req.company.id, 'activities', pid, JSON.stringify({ ...data, projectId: pid, byName: req.user.name || req.user.email }), req.user.id], c);
+      count++;
+    }
+    await audit({ company_id: req.company.id, user: req.user, action: 'schedule_import', col: 'activities', rec_id: pid, after: { file: req.file.originalname, activities: count, mode: replace ? 'replace' : 'merge' }, ip: ip(req) }, c);
+    return count;
+  });
+  res.json({ count: n, dataDate: parsed.project.dataDate });
+}));
+// company people, for assigning tasks
+app.get('/api/people', ...co, wrap(async (req, res) => res.json(await q('SELECT id, COALESCE(NULLIF(name,\'\'), email) AS name, role FROM users WHERE company_id=$1 AND active ORDER BY name', [req.company.id]))));
+
 // ---------- IPC (subcontractor interim payment certificates) ----------
 const monthOk = m => /^\d{4}-(0[1-9]|1[0-2])$/.test(String(m || ''));
 function cleanDeductions(list) {
   if (!Array.isArray(list)) return [];
   return list.slice(0, 30).map(x => ({ desc: String((x && x.desc) || '').slice(0, 200), amount: Math.round(C.num(x && x.amount) * 100) / 100 })).filter(x => x.desc || x.amount);
 }
+// subId 'owner' = the main-contract certificate to the client
 async function ipcContext(req, pid, subId, month) {
   const b = await projectBundle(req.company.id, pid);
-  const sub = b.subs.find(s => s.id === subId);
+  const owner = subId === 'owner';
+  const sub = owner ? { id: 'owner', name: b.project.client || (langOf(req) === 'en' ? 'Client' : 'المالك') } : b.subs.find(s => s.id === subId);
   if (!sub) throw fail(404, 'المقاول الباطن غير موجود.', 'Subcontractor not found.');
   const prevIpc = b.ipcs.filter(x => x.subId === subId && x.status === 'certified' && x.month < month).sort((a, c) => a.month < c.month ? 1 : -1)[0] || null;
-  return { b, sub, prevIpc };
+  return { b, sub, prevIpc, party: owner ? 'owner' : 'sub' };
 }
 const companyHead = req => { const s = req.company.settings || {}; return { name: s.displayName || req.company.name, address: s.address || '', logo: s.logo || null }; };
 
@@ -361,10 +433,10 @@ app.get('/api/ipc/preview', ...co, wrap(async (req, res) => {
   const { projectId, subId, month } = req.query;
   await checkProject(req, projectId);
   if (!monthOk(month)) throw fail(400, 'اختر الشهر.', 'Choose the month.');
-  const { b, sub, prevIpc } = await ipcContext(req, String(projectId), String(subId), month);
+  const { b, sub, prevIpc, party } = await ipcContext(req, String(projectId), String(subId), month);
   const draft = b.ipcs.find(x => x.subId === sub.id && x.month === month);
-  const calc = draft && draft.status === 'certified' ? draft.snapshot : C.ipc({ project: b.project, sub, boq: b.boq, entries: b.entries, month, prevIpc, deductions: draft ? draft.deductions : [] });
-  const pending = b.entries.filter(e => e.status === 'pending' && e.type === 'qty' && C.monthOf(e.date) <= month && b.boq.some(x => x.id === e.boqId && x.subId === sub.id)).length;
+  const calc = draft && draft.status === 'certified' ? draft.snapshot : C.ipc({ project: b.project, sub, boq: b.boq, entries: b.entries, month, prevIpc, deductions: draft ? draft.deductions : [], party });
+  const pending = b.entries.filter(e => e.status === 'pending' && e.type === 'qty' && C.monthOf(e.date) <= month && b.boq.some(x => x.id === e.boqId && (party === 'owner' || x.subId === sub.id))).length;
   res.json({ calc, ipc: draft || null, prev: prevIpc ? { id: prevIpc.id, no: prevIpc.no, month: prevIpc.month } : null, pending,
     later: b.ipcs.some(x => x.subId === sub.id && x.status === 'certified' && x.month > month),
     openEarlier: b.ipcs.filter(x => x.subId === sub.id && x.status === 'draft' && x.month < month).map(x => ({ no: x.no, month: x.month })) });
@@ -374,7 +446,7 @@ app.post('/api/ipc', ...co, needPerm('ipc'), wrap(async (req, res) => {
   if (!monthOk(month)) throw fail(400, 'اختر الشهر.', 'Choose the month.');
   const id = await tx(async c => {
     await checkProject(req, projectId, c);
-    const sub = await one("SELECT * FROM records WHERE id=$1 AND company_id=$2 AND col='subs' AND NOT archived", [String(subId), req.company.id], c);
+    const sub = subId === 'owner' ? { id: 'owner' } : await one("SELECT * FROM records WHERE id=$1 AND company_id=$2 AND col='subs' AND NOT archived", [String(subId), req.company.id], c);
     if (!sub) throw fail(404, 'المقاول الباطن غير موجود.', 'Subcontractor not found.');
     await c.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`ipc:${projectId}:${subId}`]);
     const exists = await one("SELECT 1 FROM records WHERE company_id=$1 AND col='ipcs' AND project_id=$2 AND NOT archived AND data->>'subId'=$3 AND data->>'month'=$4", [req.company.id, projectId, subId, month], c);
@@ -382,7 +454,7 @@ app.post('/api/ipc', ...co, needPerm('ipc'), wrap(async (req, res) => {
     const later = await one("SELECT 1 FROM records WHERE company_id=$1 AND col='ipcs' AND project_id=$2 AND NOT archived AND data->>'subId'=$3 AND data->>'status'='certified' AND data->>'month'>$4", [req.company.id, projectId, subId, month], c);
     if (later) throw fail(400, 'فيه مستخلص معتمد لشهر لاحق. لا يمكن إصدار مستخلص لشهر سابق له.', 'A later month is already certified. You cannot issue an earlier one.');
     const no = await D.nextCounter(req.company.id, `ipc:${projectId}:${subId}`, c);
-    const data = { projectId, subId, month, no, status: 'draft', deductions: cleanDeductions(req.body.deductions), note: String(req.body.note || '').slice(0, 1000), byName: req.user.name || req.user.email };
+    const data = { projectId, subId, party: subId === 'owner' ? 'owner' : 'sub', month, no, status: 'draft', deductions: cleanDeductions(req.body.deductions), note: String(req.body.note || '').slice(0, 1000), byName: req.user.name || req.user.email };
     const nid = uid();
     await exec("INSERT INTO records(id,company_id,col,project_id,data,created_by) VALUES($1,$2,'ipcs',$3,$4,$5)", [nid, req.company.id, projectId, JSON.stringify(data), req.user.id], c);
     await audit({ company_id: req.company.id, user: req.user, action: 'ipc_created', col: 'ipcs', rec_id: nid, after: data, ip: ip(req) }, c);
@@ -406,13 +478,20 @@ app.post('/api/ipc/:id/certify', ...co, needPerm('certifyIpc'), wrap(async (req,
     await c.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`ipc:${r.project_id}:${r.data.subId}`]);
     if (r.data.status !== 'draft') throw fail(400, 'المستخلص معتمد بالفعل.', 'This IPC is already certified.');
     if (r.created_by === req.user.id && req.user.role !== 'admin') throw fail(403, 'لا يمكنك اعتماد مستخلص أعددته بنفسك.', 'You cannot certify an IPC you prepared yourself.');
-    const { b, sub, prevIpc } = await ipcContext(req, r.project_id, r.data.subId, r.data.month);
+    const { b, sub, prevIpc, party } = await ipcContext(req, r.project_id, r.data.subId, r.data.month);
     if (b.ipcs.some(x => x.subId === sub.id && x.status === 'certified' && x.month > r.data.month)) throw fail(400, 'فيه مستخلص معتمد لشهر لاحق.', 'A later month is already certified.');
-    const snapshot = C.ipc({ project: b.project, sub, boq: b.boq, entries: b.entries, month: r.data.month, prevIpc, deductions: r.data.deductions });
+    const snapshot = C.ipc({ project: b.project, sub, boq: b.boq, entries: b.entries, month: r.data.month, prevIpc, deductions: r.data.deductions, party });
     snapshot.sub = { id: sub.id, name: sub.name }; snapshot.prevIpcId = prevIpc ? prevIpc.id : null;
     const patch = { status: 'certified', snapshot, certifiedBy: req.user.id, certifiedByName: req.user.name || req.user.email, certifiedAt: new Date().toISOString(), netDue: snapshot.totals.netDue, grossCum: snapshot.totals.grossCum };
     await c.query('UPDATE records SET data=data || $1::jsonb, updated_at=now(), version=version+1 WHERE id=$2', [JSON.stringify(patch), r.id]);
     await audit({ company_id: req.company.id, user: req.user, action: 'ipc_certified', col: 'ipcs', rec_id: r.id, after: { no: r.data.no, month: r.data.month, netDue: snapshot.totals.netDue }, ip: ip(req) }, c);
+    // follow-up records: receivable from the client, or payable + cost for a subcontractor
+    const today = C.todayISO(), terms = C.num(b.project.paymentTermsDays) || 30;
+    const due = new Date(Date.parse(today) + terms * 864e5).toISOString().slice(0, 10);
+    const no = String(r.data.no).padStart(3, '0');
+    if (snapshot.totals.netDue > 0) await autoRecord(req, 'invoices', r.project_id, { direction: party === 'owner' ? 'in' : 'out', number: `IPC-${party === 'owner' ? 'O' : 'S'}-${no}`, party: sub.name,
+      partyType: party === 'owner' ? 'client' : 'sub', subId: party === 'owner' ? null : sub.id, date: today, due, amount: snapshot.totals.netDue, paid: 0, status: 'open', note: r.data.month, ipcId: r.id }, c);
+    if (party === 'sub') for (const row of snapshot.rows) if (row.curValue) await autoRecord(req, 'costs', r.project_id, { date: today, category: 'subcontract', boqId: row.boqId, amount: row.curValue, party: sub.name, ref: `IPC-S-${no}`, note: r.data.month, ipcId: r.id }, c);
   });
   res.json({ ok: true });
 }));
@@ -454,9 +533,9 @@ async function sendReport(req, res, model, base) {
 app.get('/api/ipc/:id/export', ...co, wrap(async (req, res) => {
   const r = await getRec(req, 'ipcs', req.params.id);
   const lang = req.query.lang === 'en' ? 'en' : req.query.lang === 'ar' ? 'ar' : langOf(req);
-  const { b, sub, prevIpc } = await ipcContext(req, r.project_id, r.data.subId, r.data.month);
-  const calc = r.data.status === 'certified' ? r.data.snapshot : C.ipc({ project: b.project, sub, boq: b.boq, entries: b.entries, month: r.data.month, prevIpc, deductions: r.data.deductions });
-  const model = REP.ipcModel({ project: b.project, sub, company: companyHead(req) }, r.data, calc, lang);
+  const { b, sub, prevIpc, party } = await ipcContext(req, r.project_id, r.data.subId, r.data.month);
+  const calc = r.data.status === 'certified' ? r.data.snapshot : C.ipc({ project: b.project, sub, boq: b.boq, entries: b.entries, month: r.data.month, prevIpc, deductions: r.data.deductions, party });
+  const model = REP.ipcModel({ project: b.project, sub, company: companyHead(req), party }, r.data, calc, lang);
   await audit({ company_id: req.company.id, user: req.user, action: 'report', col: 'ipcs', rec_id: r.id, after: { format: req.query.format || 'pdf' }, ip: ip(req) });
   await sendReport(req, res, model, `IPC-${String(r.data.no).padStart(3, '0')}_${sub.name}_${r.data.month}`);
 }));
@@ -473,6 +552,12 @@ app.get('/api/reports/:kind', ...co, wrap(async (req, res) => {
   else if (kind === 'docs') { model = REP.docsModel(ctx, lang); base = `Document_Register_${C.todayISO()}`; }
   else if (kind === 'boq') { model = REP.boqModel(ctx, lang); base = `BOQ_Progress_${C.todayISO()}`; }
   else if (kind === 'procurement') { model = REP.procModel(ctx, lang); base = `Procurement_Register_${C.todayISO()}`; }
+  else if (kind === 'vos') { model = REP.vosModel(ctx, lang); base = `Variations_Claims_${C.todayISO()}`; }
+  else if (kind === 'cost') { if (!R.canRead(req.user.role, 'costs')) throw fail(403, 'غير مسموح.', 'Not allowed.'); model = REP.costModel(ctx, lang); base = `Cost_Report_${C.todayISO()}`; }
+  else if (kind === 'cashflow') { if (!R.canRead(req.user.role, 'invoices')) throw fail(403, 'غير مسموح.', 'Not allowed.'); model = REP.cashModel(ctx, lang); base = `Cash_Flow_${C.todayISO()}`; }
+  else if (kind === 'schedule') { model = REP.scheduleModel(ctx, lang); base = `Schedule_${C.todayISO()}`; }
+  else if (kind === 'stock') { model = REP.stockModel(ctx, lang); base = `Stock_${C.todayISO()}`; }
+  else if (kind === 'tasks') { model = REP.tasksModel(ctx, lang); base = `Tasks_${C.todayISO()}`; }
   else throw fail(404, 'تقرير غير معروف.', 'Unknown report.');
   await audit({ company_id: req.company.id, user: req.user, action: 'report', col: 'projects', rec_id: pid, after: { kind, format: req.query.format || 'pdf' }, ip: ip(req) });
   await sendReport(req, res, model, `${(b.project.code || b.project.name || 'Project')}_${base}`);

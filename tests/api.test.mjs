@@ -208,6 +208,85 @@ test('IPC: calculation, certification, freezing and next month', async () => {
   assert.equal((await pm.r('POST', `/api/ipc/${own}/certify`)).s, 200);
 });
 
+test('owner IPC, automatic invoices and costs, variations', async () => {
+  const { tech, pm, aAdmin, site, proc } = ctx;
+  // subcontract rate lower than the contract rate
+  assert.equal((await tech.r('PATCH', '/api/c/boq/' + ctx.boq2, { subRate: 40, budgetRate: 38 })).s, 200);
+  const pv = (await pm.r('GET', `/api/ipc/preview?projectId=${ctx.p1}&subId=owner&month=2026-11`)).j;
+  assert.equal(pv.calc.rows.length, 3, 'all BOQ items in the client certificate');
+  const blk = pv.calc.rows.find(r => r.boqId === ctx.boq2);
+  assert.equal(blk.rate, 45, 'client certificate uses the contract rate');
+  // project has no ownerRetention -> 10%
+  assert.equal(pv.calc.totals.retentionPct, 0.1);
+  const oid = (await tech.r('POST', '/api/ipc', { projectId: ctx.p1, subId: 'owner', month: '2026-11' })).j.id;
+  assert.ok(oid);
+  assert.equal((await pm.r('POST', `/api/ipc/${oid}/certify`)).s, 200);
+  const inv = (await pm.r('GET', '/api/c/invoices?projectId=' + ctx.p1)).j.map(x => x.data);
+  assert.ok(inv.some(x => x.direction === 'in' && x.auto && x.amount > 0), 'receivable from the client');
+  assert.ok(inv.some(x => x.direction === 'out' && x.partyType === 'sub'), 'payable to the subcontractor');
+  const costs = (await pm.r('GET', '/api/c/costs?projectId=' + ctx.p1)).j.map(x => x.data);
+  assert.ok(costs.some(c => c.category === 'subcontract' && c.auto), 'subcontract cost from certified IPC');
+  assert.deepEqual((await site.r('GET', '/api/c/costs?projectId=' + ctx.p1)).j, [], 'site cannot read costs');
+  assert.equal((await site.r('POST', '/api/c/costs', { projectId: ctx.p1, amount: 5 })).s, 403);
+  // auto cost and stock from a PO delivery
+  const po = (await proc.r('POST', '/api/c/procurement', { projectId: ctx.p1, material: 'Cement', unit: 'bag', qtyOrdered: 100, unitPrice: 20, boqId: ctx.boq })).j.id;
+  assert.equal((await proc.r('PATCH', '/api/c/procurement/' + po, { qtyDelivered: 40 })).s, 200);
+  const c2 = (await pm.r('GET', '/api/c/costs?projectId=' + ctx.p1)).j.map(x => x.data);
+  assert.ok(c2.some(c => c.category === 'material' && c.amount === 800));
+  const st = (await site.r('GET', '/api/c/stock?projectId=' + ctx.p1)).j.map(x => x.data);
+  assert.ok(st.some(x => x.material === 'Cement' && x.qty === 40 && x.move === 'in'));
+  const autoCost = (await pm.r('GET', '/api/c/costs?projectId=' + ctx.p1)).j.find(x => x.data.auto);
+  assert.equal((await pm.r('PATCH', '/api/c/costs/' + autoCost.id, { amount: 1 })).s, 403, 'automatic records are protected');
+  // invoice payment status
+  const iv = (await aAdmin.r('GET', '/api/c/invoices?projectId=' + ctx.p1)).j.find(x => x.data.direction === 'in');
+  await aAdmin.r('PATCH', '/api/c/invoices/' + iv.id, { paid: 100, paidDate: '2026-12-05' });
+  assert.equal((await aAdmin.r('GET', '/api/c/invoices?projectId=' + ctx.p1)).j.find(x => x.id === iv.id).data.status, 'partial');
+  // variations
+  const vo = (await tech.r('POST', '/api/c/vos', { projectId: ctx.p1, kind: 'vo', title: 'Extra slab', submittedAmount: 20000, daysRequested: 10 })).j.id;
+  const vr = (await tech.r('GET', '/api/c/vos?projectId=' + ctx.p1)).j.find(x => x.id === vo).data;
+  assert.equal(vr.ref, 'VO-001');
+  assert.equal((await tech.r('PATCH', '/api/c/vos/' + vo, { status: 'approved', approvedAmount: 18000 })).s, 200);
+  assert.equal((await tech.r('POST', '/api/c/boq', { projectId: ctx.p1, desc: 'VO slab', qty: 30, rate: 600, voId: vo })).s, 200);
+  assert.equal((await site.r('POST', '/api/c/vos', { projectId: ctx.p1, title: 'x' })).s, 403);
+});
+
+test('schedule import from Primavera XER, tasks and equipment', async () => {
+  const { pm, plan, site, view, aAdmin } = ctx;
+  const xer = ['ERMHDR\t19.12', '%T\tPROJECT', '%F\tproj_id\tproj_short_name\tlast_recalc_date', '%R\t1\tM126A\t2026-12-01 08:00',
+    '%T\tPROJWBS', '%F\twbs_id\tproj_node_flag\twbs_name\tparent_wbs_id', '%R\t10\tY\tM126A\t', '%R\t11\tN\tStructure\t10',
+    '%T\tTASK', '%F\ttask_id\twbs_id\ttask_code\ttask_name\ttask_type\ttarget_start_date\ttarget_end_date\tact_start_date\tact_end_date\tphys_complete_pct\ttotal_float_hr_cnt',
+    '%R\t100\t11\tA100\tFoundations\tTT_Task\t2026-10-01 08:00\t2026-10-20 17:00\t2026-10-01 08:00\t\t60\t0',
+    '%R\t101\t11\tA110\tColumns\tTT_Task\t2026-10-21 08:00\t2026-11-15 17:00\t\t\t0\t0',
+    '%R\t102\t11\tM900\tStructure complete\tTT_FinMile\t2026-11-15 17:00\t2026-11-15 17:00\t\t\t0\t0',
+    '%T\tTASKPRED', '%F\ttask_pred_id\ttask_id\tpred_task_id\tpred_type\tlag_hr_cnt', '%R\t1\t101\t100\tPR_FS\t0', '%R\t2\t102\t101\tPR_FS\t16', '%E'].join('\r\n');
+  const fd = new FormData(); fd.append('projectId', ctx.p1); fd.append('file', new Blob([xer]), 'M126A.xer');
+  assert.equal((await site.r('POST', '/api/schedule/import', fd)).s, 403);
+  const fd2 = new FormData(); fd2.append('projectId', ctx.p1); fd2.append('file', new Blob([xer]), 'M126A.xer');
+  const r = await plan.r('POST', '/api/schedule/import', fd2);
+  assert.equal(r.s, 200); assert.equal(r.j.count, 3);
+  const acts = (await pm.r('GET', '/api/c/activities?projectId=' + ctx.p1)).j.map(x => x.data);
+  const m = acts.find(a => a.code === 'M900');
+  assert.equal(m.preds, 'A110 FS+2'); assert.equal(m.isMilestone, true); assert.equal(acts.find(a => a.code === 'A100').progress, 60);
+  assert.equal(acts.find(a => a.code === 'A110').wbs, 'Structure');
+  // tasks: assignee may update own task status
+  const people = (await site.r('GET', '/api/people')).j; const siteId = people.find(p => p.name === 'site').id;
+  const task = (await pm.r('POST', '/api/c/tasks', { projectId: ctx.p1, title: 'Submit pour cards', assigneeId: siteId, due: '2026-12-10' })).j.id;
+  assert.equal((await site.r('PATCH', '/api/c/tasks/' + task, { status: 'done' })).s, 200);
+  assert.equal((await view.r('POST', '/api/c/tasks', { projectId: ctx.p1, title: 'x' })).s, 403);
+  const tk = (await pm.r('GET', '/api/c/tasks?projectId=' + ctx.p1)).j.find(x => x.id === task).data;
+  assert.equal(tk.assigneeName, 'site'); assert.ok(tk.doneAt);
+  // rented equipment hours become cost
+  const eq = (await site.r('POST', '/api/c/equipment', { projectId: ctx.p1, name: 'Concrete pump', ownership: 'rented', rateHour: 250 })).j.id;
+  assert.equal((await site.r('POST', '/api/c/equiplogs', { projectId: ctx.p1, equipmentId: eq, date: '2026-12-02', hours: 6 })).s, 200);
+  const costs = (await aAdmin.r('GET', '/api/c/costs?projectId=' + ctx.p1)).j.map(x => x.data);
+  assert.ok(costs.some(c => c.category === 'equipment' && c.amount === 1500));
+  for (const k of ['vos', 'cost', 'cashflow', 'schedule', 'stock', 'tasks']) {
+    const x = await aAdmin.r('GET', `/api/reports/${k}?projectId=${ctx.p1}&format=xlsx`, undefined, { raw: true });
+    assert.equal(x.s, 200, k); assert.equal(x.j.slice(0, 2).toString(), 'PK', k);
+  }
+  assert.equal((await site.r('GET', `/api/reports/cost?projectId=${ctx.p1}&format=xlsx`)).s, 403);
+});
+
 test('reports in PDF and Excel', async () => {
   const { pm } = ctx;
   const x = await pm.r('GET', `/api/ipc/${ctx.ipc}/export?format=xlsx`, undefined, { raw: true });

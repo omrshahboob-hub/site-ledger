@@ -40,9 +40,11 @@
     if (!S.pid || !P()) { let saved = null; try { saved = localStorage.getItem('sl_pid'); } catch (e) { /* ignore */ } S.pid = (S.projects.find(x => x.id === saved) || S.projects[0] || {}).id || null; }
   }
   async function loadProject() {
-    if (!S.pid) { S.boq = S.entries = S.proc = S.docs = S.ipcs = S.files = []; return; }
+    if (!S.pid) { S.boq = S.entries = S.proc = S.docs = S.ipcs = S.files = S.vos = S.costs = S.invoices = S.activities = S.stock = S.equipment = S.equiplogs = S.tasks = S.meetings = []; return; }
     const qs = '?projectId=' + enc(S.pid);
-    const [b, e, pr, d, i, f] = await Promise.all(['boq', 'entries', 'procurement', 'docs', 'ipcs'].map(c => req('GET', '/api/c/' + c + qs)).concat([req('GET', '/api/files' + qs)]));
+    const EX = ['vos', 'costs', 'invoices', 'activities', 'stock', 'equipment', 'equiplogs', 'tasks', 'meetings'];
+    const [b, e, pr, d, i, f, ...x] = await Promise.all(['boq', 'entries', 'procurement', 'docs', 'ipcs'].map(c => req('GET', '/api/c/' + c + qs)).concat([req('GET', '/api/files' + qs)], EX.map(c => req('GET', '/api/c/' + c + qs))));
+    EX.forEach((c, k) => { S[c] = rows(x[k]); });
     S.boq = rows(b); S.entries = rows(e).sort((a, c) => (c.date || '').localeCompare(a.date || '') || (c.createdAt || '').localeCompare(a.createdAt || ''));
     S.proc = rows(pr); S.docs = rows(d); S.ipcs = rows(i); S.files = rows(f);
     S.subs = S.subs.filter(s => !s.projectId || s.projectId === S.pid);
@@ -126,22 +128,26 @@
   // ---------- shell ----------
   const NAV = () => [
     [t('نظرة عامة'), [['dash', t('لوحة المتابعة')], ['alerts', t('الأخطاء والتنبيهات')]]],
-    [t('الموقع'), [['inbox', t('الإدخال والاعتماد')], ['exec', t('السجل اليومي')], ['plan', t('التخطيط والجدول')]]],
-    [t('التجاري'), [['tech', t('جدول الكميات BOQ')], ['ipc', t('المستخلصات')], ['proc', t('المشتريات')]]],
+    [t('الموقع'), [['inbox', t('الإدخال والاعتماد')], ['exec', t('السجل اليومي')], ['stock', t('المخازن والمعدات')], ['tasks', t('المهام والاجتماعات')]]],
+    [t('التخطيط'), [['schedule', t('الجدول الزمني (Gantt)')], ['plan', t('التقدّم والتأخيرات')]]],
+    [t('التجاري'), [['tech', t('جدول الكميات BOQ')], ['ipc', t('المستخلصات')], ['vos', t('أوامر التغيير والمطالبات')], ['proc', t('المشتريات')]]],
+    [t('المالي'), [['cost', t('الميزانية والتكلفة'), 'seeCosts'], ['cash', t('الفواتير والتدفق النقدي'), 'seeInvoices']]],
     [t('المستندات'), [['docs', t('المستندات والمراسلات')], ['files', t('الملفات والأرشيف')], ['reports', t('التقارير')]]],
     [t('الإدارة'), [['setup', t('إعدادات المشروع')], ['users', t('المستخدمون والصلاحيات'), 'manageUsers'], ['audit', t('سجل التعديلات'), 'audit']]]
   ];
-  const TABS = ['dash', 'alerts', 'inbox', 'exec', 'plan', 'tech', 'ipc', 'proc', 'docs', 'files', 'reports', 'setup', 'users', 'audit', 'account'];
+  const TABS = ['dash', 'alerts', 'inbox', 'exec', 'stock', 'tasks', 'schedule', 'plan', 'tech', 'ipc', 'vos', 'proc', 'cost', 'cash', 'docs', 'files', 'reports', 'setup', 'users', 'audit', 'account'];
+  const TAB_PERM = { users: 'manageUsers', audit: 'audit', cost: 'seeCosts', cash: 'seeInvoices' };
   let A_ = [];
   function renderChrome() {
-    const counts = { alerts: A_.filter(x => x.sev === 'high').length, inbox: S.entries.filter(e => e.status === 'pending').length, docs: dLive().filter(d => dOpen(d) && d.due && d.due < today()).length };
+    const counts = { alerts: A_.filter(x => x.sev === 'high').length, inbox: S.entries.filter(e => e.status === 'pending').length, docs: dLive().filter(d => dOpen(d) && d.due && d.due < today()).length,
+      tasks: (S.tasks || []).filter(x => x.assigneeId === S.me.id && !['done', 'cancelled'].includes(x.status)).length };
     const co = S.me.company || {};
     $('#side').replaceChildren(
       h('div', { class: 'brand' }, h('div', { class: 'mk' }, 'S'), h('div', null, h('b', null, t('سجل الموقع')), h('small', null, 'SITE LEDGER'))),
       h('div', { class: 'co-name', title: co.name || '' }, co.logo ? h('img', { src: co.logo, alt: '' }) : null, h('span', { dir: 'auto' }, co.name || '')),
       h('nav', { class: 'nav', 'aria-label': t('الأقسام') }, NAV().map(([g, items]) => [h('div', { class: 'grp' }, g), items.filter(i => !i[2] || can(i[2])).map(([k, l]) =>
         h('a', { href: '#' + k, class: S.tab === k ? 'on' : '', onclick: () => document.body.classList.remove('nav-open') }, icon(k), h('span', null, l), counts[k] ? h('span', { class: 'n' }, counts[k]) : null))])),
-      h('div', { class: 'foot' }, 'v2.0 · ', h('a', { href: '#account', style: 'color:inherit' }, t('حسابي'))));
+      h('div', { class: 'foot' }, 'v2.1 · ', h('a', { href: '#account', style: 'color:inherit' }, t('حسابي'))));
     const sel = h('select', { 'aria-label': t('المشروع'), onchange: e => { S.pid = e.target.value; try { localStorage.setItem('sl_pid', S.pid); } catch (x) { /* ignore */ } S.ui = {}; S.parsed = []; refresh(); } },
       S.projects.length ? S.projects.map(p => h('option', { value: p.id, selected: p.id === S.pid }, (p.code ? p.code + ' · ' : '') + (p.name || t('مشروع')))) : h('option', { value: '' }, t('لا يوجد مشروع')));
     const me = S.me;
@@ -157,7 +163,7 @@
     if (!S.me) return;
     S.dirty = false;
     const hash = (location.hash || '#dash').slice(1);
-    S.tab = TABS.includes(hash) && !(hash === 'users' && !can('manageUsers')) && !(hash === 'audit' && !can('audit')) ? hash : 'dash';
+    S.tab = TABS.includes(hash) && !(TAB_PERM[hash] && !can(TAB_PERM[hash])) ? hash : 'dash';
     A_ = S.pid ? alerts() : [];
     renderChrome();
     document.title = t('سجل الموقع') + ' · Site Ledger';
@@ -165,7 +171,7 @@
     if (S.me.mustChange) { v.replaceChildren(vAccount()); return; }
     if (!S.ready) return;
     if (!S.pid && !['setup', 'users', 'audit', 'account'].includes(S.tab)) { v.replaceChildren(welcome()); return; }
-    const fn = { dash: vDash, alerts: vAlerts, inbox: vInbox, exec: vExec, plan: vPlan, tech: vTech, ipc: vIpc, proc: vProc, docs: vDocs, files: vFiles, reports: vReports, setup: vSetup, users: vUsers, audit: vAudit, account: vAccount }[S.tab];
+    const fn = { dash: vDash, alerts: vAlerts, inbox: vInbox, exec: vExec, stock: vStock, tasks: vTasks, schedule: vSchedule, plan: vPlan, tech: vTech, ipc: vIpc, vos: vVos, proc: vProc, cost: vCost, cash: vCash, docs: vDocs, files: vFiles, reports: vReports, setup: vSetup, users: vUsers, audit: vAudit, account: vAccount }[S.tab];
     try { v.replaceChildren(fn()); } catch (e) { console.error(e); v.replaceChildren(h('div', { class: 'card empty' }, t('حدث خطأ في عرض الصفحة. حدّث الصفحة.'))); }
   }
   window.addEventListener('hashchange', () => { render(); window.scrollTo(0, 0); });
@@ -181,7 +187,9 @@
     { k: 'location', label: t('موقع المشروع') }, { k: 'contractValue', label: t('قيمة العقد'), type: 'num' }, { k: 'currency', label: t('العملة'), dir: 'ltr', ph: 'QAR' },
     { k: 'start', label: t('تاريخ البدء'), type: 'date' }, { k: 'finish', label: t('تاريخ الانتهاء التعاقدي'), type: 'date' },
     { k: 'tolerance', label: t('الحد المسموح للفروقات %'), type: 'num', hint: t('فرق المخطط والفعلي والهالك المقبول قبل التنبيه') },
-    { k: 'retentionDefault', label: t('نسبة المحتجزات الافتراضية %'), type: 'num' },
+    { k: 'retentionDefault', label: t('محتجزات مقاولي الباطن الافتراضية %'), type: 'num' },
+    { k: 'ownerRetention', label: t('محتجزات المالك على مستخلصاتنا %'), type: 'num' }, { k: 'ownerAdvance', label: t('استرداد الدفعة المقدمة للمالك %'), type: 'num' },
+    { k: 'advancePayment', label: t('قيمة الدفعة المقدمة'), type: 'num' }, { k: 'paymentTermsDays', label: t('مهلة السداد (يوم)'), type: 'num' },
     { k: 'description', label: t('وصف مختصر'), type: 'textarea', span: 'full' }];
   function newProject() {
     formModal(t('مشروع جديد'), projectFields(), { tolerance: 3, retentionDefault: 10, currency: cur() }, async x => {
@@ -239,7 +247,15 @@
       kpi(t('بانتظار الاعتماد'), String(T.pending), t('إدخالات من الموقع'), T.pending ? '' : 'good'),
       kpi(t('مراسلات ومستندات مفتوحة'), String(op.length), lt ? t('{n} متأخرة الرد', { n: lt }) : t('لا يوجد تأخير'), lt ? 'bad' : ''),
       kpi(t('تنبيهات مهمة'), String(A.filter(a => a.sev === 'high').length), t('{n} متوسطة', { n: A.filter(a => a.sev === 'med').length }), A.some(a => a.sev === 'high') ? 'bad' : 'good'),
-      kpi(t('آخر مستخلص معتمد'), lastIpc ? money(lastIpc.netDue) : '—', lastIpc ? `${(subOf(lastIpc.subId) || {}).name || ''} · ${lastIpc.month}` : t('لا يوجد بعد'))));
+      kpi(t('آخر مستخلص معتمد'), lastIpc ? money(lastIpc.netDue) : '—', lastIpc ? `${ipcParty(lastIpc.subId)} · ${lastIpc.month}` : t('لا يوجد بعد'))));
+    const apprVO = S.vos.filter(v => v.kind !== 'claim' && v.status === 'approved').reduce((a, v) => a + num(v.approvedAmount), 0);
+    const cp = C.cpm(S.activities || []), openTasks = (S.tasks || []).filter(x => !['done', 'cancelled'].includes(x.status));
+    const row2 = [kpi(t('قيمة العقد المعدّلة'), f0(T.value - S.boq.filter(b => b.voId).reduce((a, b) => a + num(b.qty) * num(b.rate), 0) + apprVO), apprVO ? t('منها {x} أوامر تغيير', { x: f0(apprVO) }) : t('بدون أوامر تغيير'))];
+    if (can('seeCosts')) { const cs = C.costSummary({ boq: S.boq, costs: S.costs, entries: S.entries, proc: S.proc, vos: S.vos }); row2.push(kpi(t('الربح المتوقع'), cs.budget ? f0(cs.margin) : '—', cs.budget ? (cs.marginPct != null ? pct(cs.marginPct * 100) : '') : t('أضف الميزانية للبنود'), cs.budget && cs.margin < 0 ? 'bad' : '')); }
+    if (can('seeInvoices')) { const cf = C.cashflow(S.invoices); row2.push(kpi(t('مستحقات لنا / علينا'), f0(cf.receivable) + ' / ' + f0(cf.payable), cf.overdueIn ? t('{x} متأخر تحصيله', { x: f0(cf.overdueIn) }) : '', cf.overdueIn ? 'bad' : '')); }
+    row2.push(kpi(t('الانتهاء المتوقع (الجدول)'), cp.finish || '—', (S.activities || []).length ? t('{n} نشاط', { n: S.activities.length }) : t('استورد الجدول من P6')));
+    row2.push(kpi(t('مهام مفتوحة'), String(openTasks.length), t('{n} متأخرة', { n: openTasks.filter(x => x.due && x.due < today()).length }), openTasks.some(x => x.due && x.due < today()) ? 'bad' : ''));
+    w.append(h('div', { class: 'grid g5 mt' }, row2));
     const top = A.filter(a => a.sev !== 'low').slice(0, 5);
     w.append(h('div', { class: 'grid g2 mt' }, curveCard(),
       h('div', { class: 'card' }, h('div', { class: 'row' }, h('h2', { style: 'margin:0' }, t('أهم التنبيهات')), h('div', { class: 'sp' }), h('a', { href: '#alerts' }, t('كل التنبيهات'))),
@@ -456,7 +472,9 @@
 
   // ---------- BOQ ----------
   const boqFields = () => [{ k: 'code', label: t('الكود'), dir: 'ltr' }, { k: 'section', label: t('القسم') }, { k: 'desc', label: t('الوصف'), req: true, span: 'full' },
-    { k: 'unit', label: t('الوحدة'), ph: t('م³') }, { k: 'qty', label: t('الكمية'), type: 'num', disabled: !can('boq') }, { k: 'rate', label: t('سعر الوحدة'), type: 'num', disabled: !can('boq') },
+    { k: 'unit', label: t('الوحدة'), ph: t('م³') }, { k: 'qty', label: t('الكمية'), type: 'num', disabled: !can('boq') }, { k: 'rate', label: t('سعر العقد (للمالك)'), type: 'num', disabled: !can('boq') },
+    { k: 'subRate', label: t('سعر الباطن'), type: 'num', disabled: !can('boq'), hint: t('لو فاضي، مستخلص الباطن يستخدم سعر العقد') }, { k: 'budgetRate', label: t('تكلفة الوحدة في الميزانية'), type: 'num', disabled: !can('boq') },
+    { k: 'voId', label: t('أمر التغيير (لو البند إضافي)'), type: 'select', opts: [['', '—']].concat((S.vos || []).filter(v => v.kind !== 'claim').map(v => [v.id, (v.ref || '') + ' · ' + (v.title || '')])) },
     { k: 'subId', label: t('المقاول الباطن'), type: 'select', opts: subOpts() }, { k: 'start', label: t('البداية'), type: 'date' }, { k: 'finish', label: t('النهاية'), type: 'date' }];
   function vTech() {
     const w = h('div'); const T = C.projectTotals(S.boq, S.entries, S.proc);
@@ -491,16 +509,17 @@
   }
 
   // ---------- IPC ----------
+  const ipcParty = id => id === 'owner' ? t('المالك') : (subOf(id) || {}).name || '';
   function vIpc() {
     const w = h('div'), I = S.ui.ipc || (S.ui.ipc = { sub: '', month: monthOf(today()), data: null, key: '' });
-    if (!I.sub && S.subs[0]) I.sub = (S.subs.find(s => S.boq.some(b => b.subId === s.id)) || S.subs[0]).id;
+    if (!I.sub) I.sub = 'owner';
     if (!I.touched) { const dr = S.ipcs.filter(x => x.subId === I.sub && x.status === 'draft').sort((a, b) => a.month < b.month ? -1 : 1)[0]; if (dr) I.month = dr.month; }
-    w.append(head(t('المستخلصات'), t('مستخلص كل مقاول باطن يُحسب من الكميات المعتمدة فقط، ويُثبَّت عند الاعتماد حتى لا يتغير بعدها.')));
-    if (!S.subs.length) { w.append(h('div', { class: 'card empty' }, t('أضف مقاولاً باطناً من إعدادات المشروع.'))); return w; }
+    w.append(head(t('المستخلصات'), t('مستخلص المالك ومستخلصات مقاولي الباطن تُحسب من الكميات المعتمدة فقط، وتُثبَّت عند الاعتماد حتى لا تتغير بعدها.')));
     const key = `${S.pid}|${I.sub}|${I.month}|${S.entries.length}|${S.ipcs.map(x => x.id + x.status + (x.v || '')).join()}`;
     if (I.key !== key) { I.key = key; I.data = null; req('GET', `/api/ipc/preview?projectId=${enc(S.pid)}&subId=${enc(I.sub)}&month=${I.month}`).then(d => { if (I.key === key) { I.data = d; I.ded = (d.ipc && d.ipc.deductions || []).map(x => ({ ...x })); render(); } }).catch(e => { I.data = { error: e.message }; render(); }); }
     w.append(h('div', { class: 'card' }, h('div', { class: 'form' },
-      h('label', null, t('المقاول الباطن'), h('select', { onchange: e => { I.sub = e.target.value; I.touched = false; I.month = monthOf(today()); render(); } }, S.subs.map(s => h('option', { value: s.id, selected: s.id === I.sub }, s.name)))),
+      h('label', null, t('المستخلص'), h('select', { onchange: e => { I.sub = e.target.value; I.touched = false; I.month = monthOf(today()); render(); } },
+        h('option', { value: 'owner', selected: I.sub === 'owner' }, t('مستخلص المالك (المقاول الرئيسي)')), h('optgroup', { label: t('مقاولو الباطن') }, S.subs.map(s => h('option', { value: s.id, selected: s.id === I.sub }, s.name))))),
       h('label', null, t('الشهر'), h('input', { type: 'month', value: I.month, onchange: e => { if (e.target.value) { I.month = e.target.value; I.touched = true; render(); } } })))));
     const d = I.data;
     if (!d) { w.append(h('div', { class: 'card mt empty' }, t('جارٍ الحساب…'))); }
@@ -511,23 +530,23 @@
       const actions = [];
       if (!ipc && can('ipc')) actions.push(btn(t('إنشاء مسودة المستخلص'), async () => { const r = await act(() => req('POST', '/api/ipc', { projectId: S.pid, subId: I.sub, month: I.month })); if (r) toast(t('اتعملت المسودة'), 'good'); }, 'pri', 'plus'));
       if (ipc && !certified && can('certifyIpc')) actions.push(btn(t('اعتماد وتثبيت'), async () => {
-        if (!(await confirmBox(t('اعتماد المستخلص رقم {n} لـ {s} عن {m}؟ بعد الاعتماد تتثبت الأرقام ولا تتغير.', { n: ipc.no, s: (subOf(I.sub) || {}).name, m: I.month }), t('اعتماد')))) return;
+        if (!(await confirmBox(t('اعتماد المستخلص رقم {n} لـ {s} عن {m}؟ بعد الاعتماد تتثبت الأرقام ولا تتغير.', { n: ipc.no, s: ipcParty(I.sub), m: I.month }), t('اعتماد')))) return;
         if (await act(() => req('POST', `/api/ipc/${enc(ipc.id)}/certify`))) toast(t('اتعتمد المستخلص'), 'good');
       }, 'gold', 'check'));
       if (ipc && !certified && can('ipc')) actions.push(btn(t('حذف المسودة'), async () => { if (await confirmBox(t('حذف مسودة المستخلص؟'), t('حذف'), true)) await act(() => req('DELETE', '/api/ipc/' + enc(ipc.id)), t('اتحذفت')); }, 'no'));
       if (ipc) actions.push(...exportBtns(`/api/ipc/${enc(ipc.id)}/export`, `IPC_${ipc.no}`));
-      w.append(h('div', { class: 'card mt accent' }, h('div', { class: 'row' }, h('h2', { style: 'margin:0' }, ipc ? t('مستخلص رقم {n}', { n: String(ipc.no).padStart(3, '0') }) : t('معاينة المستخلص')), stat,
+      w.append(h('div', { class: 'card mt accent' }, h('div', { class: 'row' }, h('h2', { style: 'margin:0' }, (I.sub === 'owner' ? t('مستخلص المالك') + ' · ' : '') + (ipc ? t('مستخلص رقم {n}', { n: String(ipc.no).padStart(3, '0') }) : t('معاينة المستخلص'))), stat,
         certified ? h('span', { class: 'sub' }, t('اعتمده {x} في {d}', { x: ipc.certifiedByName, d: fmtDT(ipc.certifiedAt) })) : null, h('div', { class: 'sp' }), actions),
         d.pending && !certified ? h('div', { class: 'note mt' }, t('فيه {n} إدخال كميات لنفس المقاول لسه بانتظار الاعتماد، ومش داخلين في المستخلص.', { n: d.pending })) : null,
         d.later && !certified ? h('div', { class: 'note bad mt' }, t('فيه مستخلص معتمد لشهر لاحق لنفس المقاول.')) : null,
         d.openEarlier && d.openEarlier.length && !certified ? h('div', { class: 'note bad mt' }, t('مستخلص شهر {m} لسه مسودة. اعتمده الأول، وإلا أعماله هتتحسب هنا.', { m: d.openEarlier.map(x => x.month).join('، ') })) : null,
         d.prev ? h('p', { class: 'sub mt' }, t('الأعمال السابقة مأخوذة من المستخلص المعتمد رقم {n} ({m}).', { n: d.prev.no, m: d.prev.month })) : h('p', { class: 'sub mt' }, t('لا يوجد مستخلص معتمد سابق؛ السابق = كل الكميات المعتمدة قبل هذا الشهر.')),
         h('div', { class: 'mt' }, table([
-          { l: t('البند'), v: r => h('div', null, (r.code ? r.code + ' · ' : '') + r.desc, r.over ? h('span', { class: 'chip c-red', style: 'margin-inline-start:6px' }, t('تجاوز')) : null), w: 220 },
+          { l: t('البند'), v: r => h('div', null, (r.code ? r.code + ' · ' : '') + r.desc, r.vo ? h('span', { class: 'chip c-gold', style: 'margin-inline-start:6px' }, 'VO') : null, r.over ? h('span', { class: 'chip c-red', style: 'margin-inline-start:6px' }, t('تجاوز')) : null), w: 220 },
           { l: t('الوحدة'), v: r => r.unit }, { l: t('كمية العقد'), v: r => f2(r.contractQty), n: true }, { l: t('السعر'), v: r => money(r.rate), n: true },
           { l: t('السابق'), v: r => f2(r.prevQty), n: true }, { l: t('الحالي'), v: r => h('b', null, f2(r.curQty)), n: true }, { l: t('التراكمي'), v: r => f2(r.cumQty), n: true },
           { l: t('الإنجاز'), v: r => pct(r.pctComplete * 100), n: true }, { l: t('قيمة الحالي'), v: r => money(r.curValue), n: true }, { l: t('قيمة التراكمي'), v: r => money(r.cumValue), n: true }
-        ], c.rows, { empty: t('لا توجد بنود مسندة لهذا المقاول. حدّد المقاول في بنود الـ BOQ.'), rowClass: r => r.over ? 'flag' : '',
+        ], c.rows, { empty: I.sub === 'owner' ? t('لا توجد بنود. أضفها من جدول الكميات.') : t('لا توجد بنود مسندة لهذا المقاول. حدّد المقاول في بنود الـ BOQ.'), rowClass: r => r.over ? 'flag' : '',
           foot: [t('الإجمالي'), '', '', '', '', '', '', '', money(T.grossCur), money(T.grossCum)] }))));
       // deductions + summary
       const ded = I.ded || [];
@@ -545,7 +564,7 @@
     }
     const hist = S.ipcs.slice().sort((a, b) => (a.subId + a.month < b.subId + b.month ? 1 : -1));
     w.append(h('div', { class: 'card mt' }, h('h2', null, t('سجل المستخلصات')), table([
-      { l: t('الرقم'), v: x => String(x.no).padStart(3, '0'), n: true }, { l: t('المقاول'), v: x => (subOf(x.subId) || {}).name || '' }, { l: t('الشهر'), v: x => x.month },
+      { l: t('الرقم'), v: x => String(x.no).padStart(3, '0'), n: true }, { l: t('الطرف'), v: x => x.subId === 'owner' ? chip(ipcParty('owner'), 'c-navy') : ipcParty(x.subId) }, { l: t('الشهر'), v: x => x.month },
       { l: t('الحالة'), v: x => x.status === 'certified' ? chip(t('معتمد'), 'c-grn') : chip(t('مسودة'), 'c-amb') },
       { l: t('صافي المستحق'), v: x => x.status === 'certified' ? money(x.netDue) : '—', n: true }, { l: t('اعتمده'), v: x => x.certifiedByName ? h('div', null, x.certifiedByName, h('div', { class: 'sub' }, fmtDT(x.certifiedAt))) : '' },
       { l: '', v: x => h('div', { class: 'acts' }, btn(t('فتح'), () => { I.sub = x.subId; I.month = x.month; I.touched = true; render(); window.scrollTo(0, 0); }, 'sm'), ...exportBtns(`/api/ipc/${enc(x.id)}/export`, `IPC_${x.no}`)) }
@@ -714,6 +733,12 @@
       card(t('سجل التأخيرات والتوقفات'), t('سجلات معاصرة معتمدة تُستخدم في مطالبات التمديد.'), null, base('delays'), 'Delays'),
       card(t('سجل المستندات والمراسلات'), t('كل الخطابات والرسومات والاعتمادات بحالتها ومهلة الرد.'), null, base('docs'), 'Documents'),
       card(t('سجل المشتريات والتوريد'), t('أوامر الشراء والكميات الموردة والقيم.'), null, base('procurement'), 'Procurement'),
+      card(t('سجل أوامر التغيير والمطالبات'), t('القيم المقدمة والمعتمدة والأثر الزمني، وقيمة العقد المعدّلة.'), null, base('vos'), 'Variations'),
+      can('seeCosts') ? card(t('تقرير الميزانية والتكلفة'), t('الميزانية مقابل الفعلي لكل بند وكل بند محاسبي، والربح المتوقع.'), null, base('cost'), 'Cost_Report') : null,
+      can('seeInvoices') ? card(t('التدفق النقدي والفواتير'), t('المحصّل والمدفوع والمتوقع شهرياً، والمستحقات المتأخرة.'), null, base('cashflow'), 'Cash_Flow') : null,
+      card(t('الجدول الزمني'), t('الأنشطة بالتواريخ وخط الأساس والفائض الكلي والمسار الحرج.'), null, base('schedule'), 'Schedule'),
+      card(t('رصيد المخازن'), t('الوارد والمنصرف والرصيد لكل مادة.'), null, base('stock'), 'Stock'),
+      card(t('سجل المهام'), t('كل المهام بالمسؤول والموعد والحالة.'), null, base('tasks'), 'Tasks'),
       h('div', { class: 'card' }, h('div', { class: 'rep' }, h('h3', null, t('المستخلصات')), h('p', { class: 'sub' }, t('تُصدَّر من صفحة المستخلصات لكل مقاول وشهر.')), h('div', { class: 'ri' }, h('a', { href: '#ipc' }, t('افتح المستخلصات')))))));
     return w;
   }
@@ -798,7 +823,7 @@
         btn(u.active ? t('إيقاف') : t('تفعيل'), async () => { if (await confirmBox(t('{a} حساب {x}؟', { a: u.active ? t('إيقاف') : t('تفعيل'), x: u.email }), null, u.active)) actU(u, { active: !u.active }, u.active ? t('اتوقف الحساب') : t('اتفعل الحساب')); }, u.active ? 'no sm' : 'sm'),
         u.totp ? btn(t('إلغاء 2FA'), async () => { if (await confirmBox(t('إلغاء التحقق بخطوتين لهذا المستخدم (لو فقد جواله)؟'))) actU(u, { reset2fa: true }, t('اتلغى التحقق بخطوتين')); }, 'sm') : null) }
     ], U.list)));
-    const PP = [['approve', t('اعتماد الإدخالات')], ['boq', 'BOQ'], ['ipc', t('إعداد المستخلصات')], ['certifyIpc', t('اعتماد المستخلصات')], ['procurement', t('المشتريات')], ['docs', t('المستندات')], ['planDates', t('تواريخ الجدول')], ['archive', t('الأرشفة')], ['lockPeriod', t('قفل الفترات')], ['audit', t('سجل التعديلات')], ['manageUsers', t('المستخدمون')]];
+    const PP = [['approve', t('اعتماد الإدخالات')], ['boq', 'BOQ'], ['ipc', t('إعداد المستخلصات')], ['certifyIpc', t('اعتماد المستخلصات')], ['procurement', t('المشتريات')], ['docs', t('المستندات')], ['planDates', t('تواريخ الجدول')], ['archive', t('الأرشفة')], ['lockPeriod', t('قفل الفترات')], ['audit', t('سجل التعديلات')], ['manageUsers', t('المستخدمون')], ['vos', t('أوامر التغيير')], ['costs', t('التكاليف')], ['invoices', t('الفواتير')], ['schedule', t('الجدول الزمني')], ['stock', t('المخازن')], ['meetings', t('الاجتماعات')]];
     w.append(h('details', { class: 'card mt' }, h('summary', null, h('strong', null, t('جدول الصلاحيات لكل دور'))), h('div', { class: 'mt' }, table([{ l: t('الدور'), v: r => r.label }].concat(PP.map(([k, l]) => ({ l, v: r => r.perms[k] ? '✓' : '—' }))), U.roles || [], { compact: true })),
       h('p', { class: 'sub mt' }, t('قاعدة ثابتة: لا أحد يعتمد إدخالاً سجّله بنفسه، ولا مستخلصاً أعدّه بنفسه، والإدخال بعد اعتماده لا يُعدَّل إلا من الإدارة، وكل تعديل يُسجَّل.'))));
     return w;
@@ -846,6 +871,295 @@
     w.append(h('div', { class: 'card mt' }, h('h2', null, t('اللغة')), h('div', { class: 'seg' }, [['ar', 'العربية'], ['en', 'English']].map(([k, l]) => h('button', { class: getLang() === k ? 'on' : '', onclick: () => { setLang(k, true); render(); } }, l)))));
     w.append(h('div', { class: 'card mt' }, h('h2', null, t('الأجهزة')), h('p', { class: 'sub' }, t('لو نسيت حسابك مفتوح على جهاز تاني، اخرج من كل الأجهزة مرة واحدة.')),
       btn(t('الخروج من كل الأجهزة'), async () => { if (!(await confirmBox(t('الخروج من كل الأجهزة بما فيها هذا الجهاز؟'), null, true))) return; await req('POST', '/api/me/logout-all'); location.href = '/login'; }, 'no')));
+    return w;
+  }
+
+  // ---------- shared helpers for registers ----------
+  const diff = (fields, x, orig) => { const p = {}; for (const f of fields) if (f && f.k && (x[f.k] ?? '') !== (orig[f.k] ?? '')) p[f.k] = x[f.k]; return p; };
+  const newBtn = (col, title, fields, defaults, perm, wide) => can(perm) ? btn(title, () => formModal(title, fields(), typeof defaults === 'function' ? defaults() : defaults || {}, async x => {
+    await req('POST', '/api/c/' + col, { ...x, projectId: S.pid }); toast(t('اتسجل'), 'good'); await refresh(); }, { wide: wide !== false }), 'pri', 'plus') : null;
+  const rowActs = (col, r, fields, title, perm, label) => {
+    const mine = r.by === S.me.id, ed = !r.auto && can(perm), ar = !r.auto && (can('archive') || (mine && can(perm)));
+    return h('div', { class: 'acts' },
+      ed ? h('button', { class: 'icon-btn', title: t('تعديل'), onclick: () => formModal(title, fields(), r, async x => { const p = diff(fields(), x, r); if (!Object.keys(p).length) return; await req('PATCH', `/api/c/${col}/${enc(r.id)}`, p); toast(t('اتحفظ'), 'good'); await refresh(); }, { wide: true }) }, icon('edit', 16)) : null,
+      ar ? h('button', { class: 'icon-btn', title: t('أرشفة'), onclick: () => arch(col, r.id, label || '') }, icon('archive', 16)) : null,
+      r.auto ? chip(t('تلقائي'), 'c-blu') : null);
+  };
+  const seg = (opts, val, on) => h('div', { class: 'seg' }, opts.map(([k, l]) => h('button', { class: val === k ? 'on' : '', onclick: () => on(k) }, l)));
+
+  // ---------- variations & claims ----------
+  const VST = () => ({ draft: t('مسودة'), submitted: t('مقدم'), approved: t('معتمد'), rejected: t('مرفوض'), withdrawn: t('مسحوب') });
+  const voFields = () => [{ k: 'kind', label: t('النوع'), type: 'select', opts: [['vo', t('أمر تغيير')], ['claim', t('مطالبة')]] }, { k: 'ref', label: t('الرقم'), dir: 'ltr', ph: t('تلقائي لو تركته فاضي') },
+    { k: 'title', label: t('العنوان'), req: true, span: 2 }, { k: 'initiatedBy', label: t('بطلب من'), type: 'select', opts: [['client', t('المالك')], ['consultant', t('الاستشاري')], ['contractor', t('المقاول')]] },
+    { k: 'status', label: t('الحالة'), type: 'select', opts: Object.entries(VST()) }, { k: 'date', label: t('تاريخ التقديم'), type: 'date' }, { k: 'approvedDate', label: t('تاريخ الاعتماد'), type: 'date' },
+    { k: 'submittedAmount', label: t('القيمة المقدمة'), type: 'num' }, { k: 'approvedAmount', label: t('القيمة المعتمدة'), type: 'num' },
+    { k: 'daysRequested', label: t('أيام تمديد مطلوبة'), type: 'num' }, { k: 'daysApproved', label: t('أيام تمديد معتمدة'), type: 'num' },
+    { k: 'docId', label: t('المستند المرتبط'), type: 'select', opts: [['', '—']].concat(dLive().map(d => [d.id, (d.ref || '') + ' · ' + (d.title || '')])), span: 2 },
+    { k: 'reason', label: t('الوصف والسبب'), type: 'textarea', span: 'full' }];
+  function vVos() {
+    const w = h('div'), F = S.ui.vf || (S.ui.vf = { kind: '' });
+    const base = S.boq.filter(b => !b.voId).reduce((a, b) => a + num(b.qty) * num(b.rate), 0);
+    const appr = S.vos.filter(v => v.kind !== 'claim' && v.status === 'approved').reduce((a, v) => a + num(v.approvedAmount), 0);
+    const pend = S.vos.filter(v => ['draft', 'submitted'].includes(v.status));
+    w.append(head(t('أوامر التغيير والمطالبات'), t('كل تغيير أو مطالبة بقيمتها المقدمة والمعتمدة وأثرها الزمني. المعتمد يزود قيمة العقد، وبنوده تتضاف في جدول الكميات وتدخل مستخلص المالك.'),
+      newBtn('vos', t('أمر تغيير / مطالبة جديدة'), voFields, () => ({ kind: 'vo', status: 'submitted', date: today(), initiatedBy: 'client' }), 'vos'), ...exportBtns(`/api/reports/vos?projectId=${enc(S.pid)}`, 'Variations')));
+    w.append(h('div', { class: 'grid g4' }, kpi(t('قيمة العقد الأصلية ({c})', { c: cur() }), f0(base)), kpi(t('أوامر تغيير معتمدة'), f0(appr), t('{n} أمر', { n: S.vos.filter(v => v.kind !== 'claim' && v.status === 'approved').length }), 'good'),
+      kpi(t('قيمة العقد المعدّلة'), f0(base + appr)), kpi(t('قيد الاعتماد'), f0(pend.reduce((a, v) => a + num(v.submittedAmount), 0)), t('{n} طلب · {d} يوم تمديد مطلوب', { n: pend.length, d: f0(pend.reduce((a, v) => a + num(v.daysRequested), 0)) }), pend.length ? 'bad' : '')));
+    const list = S.vos.filter(v => !F.kind || v.kind === F.kind).sort((a, b) => (b.date || '').localeCompare(a.date || ''));
+    w.append(h('div', { class: 'card mt' }, h('div', { class: 'row' }, h('h2', { style: 'margin:0' }, t('السجل ({n})', { n: list.length })), h('div', { class: 'sp' }), seg([['', t('الكل')], ['vo', t('أوامر التغيير')], ['claim', t('المطالبات')]], F.kind, k => { F.kind = k; render(); })),
+      h('div', { class: 'mt' }, table([
+        { l: t('الرقم'), v: v => h('span', { dir: 'ltr' }, v.ref || '—') }, { l: t('النوع'), v: v => chip(v.kind === 'claim' ? t('مطالبة') : t('أمر تغيير'), v.kind === 'claim' ? 'c-amb' : 'c-gold') },
+        { l: t('العنوان'), w: 220, v: v => h('div', null, h('strong', null, v.title), v.reason ? h('div', { class: 'sub' }, v.reason.slice(0, 160)) : null, v.docId ? h('div', { class: 'sub' }, (S.docs.find(d => d.id === v.docId) || {}).ref || '') : null) },
+        { l: t('التاريخ'), v: v => v.date || '', n: true },
+        { l: t('الحالة'), v: v => can('vos') && !v.auto ? h('select', { onchange: e => upd('vos', v.id, { status: e.target.value, approvedDate: e.target.value === 'approved' ? (v.approvedDate || today()) : v.approvedDate || null }, t('اتحفظ')) }, Object.entries(VST()).map(([k, l]) => h('option', { value: k, selected: v.status === k }, l))) : chip(VST()[v.status] || '') },
+        { l: t('المقدم'), v: v => money(v.submittedAmount), n: true }, { l: t('المعتمد'), v: v => v.approvedAmount != null && v.approvedAmount !== '' ? money(v.approvedAmount) : '—', n: true },
+        { l: t('أيام (مطلوب / معتمد)'), v: v => `${f0(v.daysRequested)} / ${v.daysApproved != null && v.daysApproved !== '' ? f0(v.daysApproved) : '—'}`, n: true },
+        { l: t('بنود'), v: v => String(S.boq.filter(b => b.voId === v.id).length), n: true },
+        { l: '', v: v => h('div', { class: 'acts' }, v.kind !== 'claim' && v.status === 'approved' && can('boq') ? btn(t('+ بند'), () => formModal(t('بند جديد لأمر التغيير {x}', { x: v.ref }), boqFields(), { voId: v.id, code: (v.ref || 'VO') + '-' }, async x => { await req('POST', '/api/c/boq', { ...x, projectId: S.pid }); toast(t('اتضاف البند'), 'good'); await refresh(); }, { wide: true }), 'sm') : null, rowActs('vos', v, voFields, t('تعديل'), 'vos', v.ref)) }
+      ], list, { empty: t('لا توجد أوامر تغيير أو مطالبات.'), rowClass: v => v.status === 'rejected' || v.status === 'withdrawn' ? 'muted' : '' }))));
+    return w;
+  }
+
+  // ---------- budget & cost ----------
+  const CATS = () => ({ material: t('مواد'), labor: t('عمالة'), subcontract: t('مقاولي باطن'), equipment: t('معدات'), overhead: t('مصاريف عامة'), other: t('أخرى') });
+  const costFields = () => [{ k: 'date', label: t('التاريخ'), type: 'date' }, { k: 'category', label: t('البند المحاسبي'), type: 'select', opts: Object.entries(CATS()) },
+    { k: 'amount', label: t('المبلغ'), type: 'num', req: true }, { k: 'boqId', label: t('بند الـ BOQ'), type: 'select', opts: boqOpts(), span: 2 },
+    { k: 'party', label: t('المورد / الجهة') }, { k: 'ref', label: t('رقم الفاتورة / المرجع'), dir: 'ltr' }, { k: 'note', label: t('ملاحظة'), span: 'full' }];
+  function vCost() {
+    const w = h('div'), cs = C.costSummary({ boq: S.boq, costs: S.costs, entries: S.entries, proc: S.proc, vos: S.vos });
+    w.append(head(t('الميزانية والتكلفة'), t('ميزانية كل بند مقابل التكلفة الفعلية. التكاليف بتتسجل تلقائياً من توريدات أوامر الشراء، ومستخلصات الباطن المعتمدة، والمعدات المؤجرة، وتقدر تضيف الباقي يدوياً.'),
+      newBtn('costs', t('تكلفة جديدة'), costFields, () => ({ date: today(), category: 'labor' }), 'costs'), ...exportBtns(`/api/reports/cost?projectId=${enc(S.pid)}`, 'Cost_Report')));
+    if (!S.boq.some(b => num(b.budgetRate))) w.append(h('div', { class: 'note info' }, t('أضف «تكلفة الوحدة في الميزانية» لكل بند من جدول الكميات عشان تظهر الميزانية والربح المتوقع.')));
+    w.append(h('div', { class: 'grid g4 mt' }, kpi(t('الإيراد (قيمة العقد)'), f0(cs.revenue)), kpi(t('الميزانية'), f0(cs.budget)), kpi(t('التكلفة الفعلية حتى الآن'), f0(cs.actual), cs.cpi != null ? t('مؤشر أداء التكلفة CPI {x}', { x: f2(cs.cpi) }) : '', cs.cpi != null && cs.cpi < 0.95 ? 'bad' : ''),
+      kpi(t('الربح المتوقع'), f0(cs.margin), cs.marginPct != null ? pct(cs.marginPct * 100) : '', cs.margin < 0 ? 'bad' : 'good')));
+    const cats = C.COST_CATS.map(c => ({ c, v: cs.byCat[c] || 0 })), mx = Math.max(1, ...cats.map(x => x.v));
+    w.append(h('div', { class: 'grid g2 mt' },
+      h('div', { class: 'card' }, h('h2', null, t('التكلفة حسب البند المحاسبي')), cats.map(x => h('div', { style: 'margin-bottom:10px' }, h('div', { class: 'row' }, h('span', null, CATS()[x.c]), h('div', { class: 'sp' }), h('b', { dir: 'ltr' }, f0(x.v))), h('div', { class: 'bar' }, h('i', { style: `width:${x.v / mx * 100}%` }))))),
+      h('div', { class: 'card' }, h('h2', null, t('نظرة سريعة')), table([{ l: '', v: r => r[0] }, { l: '', v: r => r[1], n: true }], [
+        [t('المتبقي من الميزانية (تقديري)'), f0(cs.etc)], [t('التكلفة المتوقعة عند الانتهاء'), f0(cs.eac)], [t('التزامات (أوامر شراء + عقود باطن)'), f0(cs.committed)],
+        [t('تكاليف غير مربوطة ببند'), f0(cs.unallocated)], [t('أوامر تغيير معتمدة'), f0(cs.approvedVO)], [t('أوامر تغيير قيد الاعتماد'), f0(cs.pendingVO)]], { compact: true }))));
+    w.append(h('div', { class: 'card mt' }, h('h2', null, t('الميزانية مقابل الفعلي لكل بند')), table([
+      { l: t('البند'), v: r => (r.code ? r.code + ' · ' : '') + r.desc, w: 200 }, { l: t('الإيراد'), v: r => f0(r.revenue), n: true }, { l: t('الميزانية'), v: r => f0(r.budget), n: true },
+      { l: t('الإنجاز'), v: r => pct(r.progress * 100), n: true }, { l: t('الميزانية المستحقة'), v: r => f0(r.earnedBudget), n: true }, { l: t('الفعلي'), v: r => f0(r.actual), n: true },
+      { l: t('الفرق'), v: r => h('span', { style: r.variance < 0 ? 'color:var(--red);font-weight:600' : '' }, f0(r.variance)), n: true }, { l: t('المتوقع عند الانتهاء'), v: r => f0(r.eac), n: true },
+      { l: t('الربح المتوقع'), v: r => h('span', { style: r.margin < 0 ? 'color:var(--red);font-weight:600' : '' }, f0(r.margin)), n: true }
+    ], cs.rows, { empty: t('لا توجد بنود.'), rowClass: r => r.over ? 'flag' : '', foot: [t('الإجمالي'), f0(cs.revenue), f0(cs.budget), '', '', f0(cs.actual), '', f0(cs.eac), f0(cs.margin)] })));
+    const F = S.ui.cf || (S.ui.cf = { cat: '' });
+    const list = S.costs.filter(c => !F.cat || c.category === F.cat).sort((a, b) => (b.date || '').localeCompare(a.date || ''));
+    w.append(h('div', { class: 'card mt' }, h('div', { class: 'row' }, h('h2', { style: 'margin:0' }, t('سجل التكاليف ({n})', { n: list.length })), h('div', { class: 'sp' }),
+      h('select', { style: 'width:auto', onchange: e => { F.cat = e.target.value; render(); } }, h('option', { value: '' }, t('كل البنود المحاسبية')), Object.entries(CATS()).map(([k, l]) => h('option', { value: k, selected: F.cat === k }, l)))),
+      h('div', { class: 'mt' }, table([{ l: t('التاريخ'), v: c => c.date || '', n: true }, { l: t('البند المحاسبي'), v: c => chip(CATS()[c.category] || '') }, { l: t('البند'), v: c => c.boqId ? boqLabel(boqOf(c.boqId)) : '—', w: 180 },
+        { l: t('الجهة'), v: c => c.party || '' }, { l: t('المرجع'), v: c => h('span', { dir: 'ltr' }, c.ref || '') }, { l: t('المبلغ'), v: c => money(c.amount), n: true }, { l: t('ملاحظة'), v: c => h('span', { class: 'sub' }, c.note || '') },
+        { l: '', v: c => rowActs('costs', c, costFields, t('تعديل التكلفة'), 'costs', money(c.amount)) }], list.slice(0, 500), { empty: t('لا توجد تكاليف مسجلة.') }))));
+    return w;
+  }
+
+  // ---------- invoices & cash flow ----------
+  const IST = () => ({ open: t('مفتوحة'), partial: t('مدفوعة جزئياً'), paid: t('مدفوعة'), cancelled: t('ملغاة') });
+  const invFields = () => [{ k: 'direction', label: t('النوع'), type: 'select', opts: [['in', t('مستحقة لنا (من المالك/عميل)')], ['out', t('مستحقة علينا (لمورد/باطن)')]] }, { k: 'number', label: t('رقم الفاتورة'), dir: 'ltr' },
+    { k: 'party', label: t('الجهة'), span: 2 }, { k: 'partyType', label: t('نوع الجهة'), type: 'select', opts: [['client', t('المالك')], ['sub', t('مقاول باطن')], ['supplier', t('مورد')], ['other', t('أخرى')]] },
+    { k: 'date', label: t('تاريخ الفاتورة'), type: 'date' }, { k: 'due', label: t('تاريخ الاستحقاق'), type: 'date' }, { k: 'amount', label: t('القيمة'), type: 'num', req: true },
+    { k: 'paid', label: t('المدفوع / المحصّل'), type: 'num' }, { k: 'paidDate', label: t('تاريخ آخر دفعة'), type: 'date' }, { k: 'note', label: t('ملاحظة'), span: 'full' }];
+  function cashChart(box, months) {
+    if (!months.length) { box.replaceChildren(h('div', { class: 'empty' }, t('لا توجد حركة بعد.'))); return; }
+    const W = box.clientWidth || 640, H = 260, L = 58, R = 12, Tp = 14, B = 30, n = months.length;
+    const vals = months.flatMap(m => [m.inPaid + m.inDue, m.outPaid + m.outDue, m.cum]);
+    const max = Math.max(1, ...vals), min = Math.min(0, ...vals);
+    const ns = 'http://www.w3.org/2000/svg', svg = document.createElementNS(ns, 'svg'); svg.setAttribute('viewBox', `0 0 ${W} ${H}`); svg.style.direction = 'ltr';
+    const mk = (tg, a, txt) => { const e = document.createElementNS(ns, tg); for (const k in a) e.setAttribute(k, a[k]); if (txt != null) e.textContent = txt; svg.append(e); return e; };
+    const Y = v => Tp + (H - Tp - B) * (max - v) / (max - min), bw = (W - L - R) / n;
+    for (let k = 0; k <= 4; k++) { const v = min + (max - min) * k / 4; mk('line', { x1: L, x2: W - R, y1: Y(v), y2: Y(v), stroke: '#e3e8ee' }); mk('text', { x: L - 6, y: Y(v) + 4, 'text-anchor': 'end', 'font-size': 10, fill: '#7a8794' }, Math.abs(v) >= 1e6 ? (v / 1e6).toFixed(1) + 'M' : Math.round(v / 1e3) + 'K'); }
+    months.forEach((m, i) => {
+      const w2 = Math.max(3, Math.min(34, bw * 0.34)), cx = L + i * bw + bw / 2, xi = cx - w2 - 2, xo = cx + 2, x = L + i * bw;
+      mk('rect', { x: xi, y: Y(m.inPaid + m.inDue), width: w2, height: Y(0) - Y(m.inPaid + m.inDue), fill: '#1e8449', 'fill-opacity': .35 });
+      mk('rect', { x: xi, y: Y(m.inPaid), width: w2, height: Y(0) - Y(m.inPaid), fill: '#1e8449' });
+      mk('rect', { x: xo, y: Y(m.outPaid + m.outDue), width: w2, height: Y(0) - Y(m.outPaid + m.outDue), fill: '#c0392b', 'fill-opacity': .35 });
+      mk('rect', { x: xo, y: Y(m.outPaid), width: w2, height: Y(0) - Y(m.outPaid), fill: '#c0392b' });
+      if (n <= 14 || i % 2 === 0) mk('text', { x: x + bw / 2, y: H - 10, 'text-anchor': 'middle', 'font-size': 10, fill: '#7a8794' }, m.month.slice(2));
+    });
+    mk('path', { d: months.map((m, i) => (i ? 'L' : 'M') + (L + i * bw + bw / 2) + ' ' + Y(m.cum)).join(''), fill: 'none', stroke: '#0f3d5e', 'stroke-width': 2.5 });
+    box.replaceChildren(svg);
+  }
+  function vCash() {
+    const w = h('div'), cf = C.cashflow(S.invoices), F = S.ui.inf || (S.ui.inf = { dir: '', st: 'unpaid' });
+    w.append(head(t('الفواتير والتدفق النقدي'), t('مستحقاتك من المالك ومستحقات الموردين والباطن عليك. اعتماد أي مستخلص بيعمل الفاتورة تلقائياً، وإنت بتسجل التحصيل والدفع.'),
+      newBtn('invoices', t('فاتورة جديدة'), invFields, () => ({ direction: 'out', partyType: 'supplier', date: today() }), 'invoices'), ...exportBtns(`/api/reports/cashflow?projectId=${enc(S.pid)}`, 'Cash_Flow')));
+    w.append(h('div', { class: 'grid g4' }, kpi(t('مستحقات لنا'), f0(cf.receivable), cf.overdueIn ? t('{x} متأخر', { x: f0(cf.overdueIn) }) : t('لا يوجد تأخير'), cf.overdueIn ? 'bad' : ''),
+      kpi(t('مستحقات علينا'), f0(cf.payable), cf.overdueOut ? t('{x} متأخر', { x: f0(cf.overdueOut) }) : t('لا يوجد تأخير'), cf.overdueOut ? 'bad' : ''),
+      kpi(t('الصافي المتوقع'), f0(cf.receivable - cf.payable), null, cf.receivable - cf.payable < 0 ? 'bad' : 'good'), kpi(t('الرصيد التراكمي'), cf.months.length ? f0(cf.months[cf.months.length - 1].cum) : '—')));
+    const box = h('div', { class: 'fig', style: 'height:260px' }); setTimeout(() => cashChart(box, cf.months.slice(-18)), 0);
+    w.append(h('div', { class: 'card mt' }, h('div', { class: 'row' }, h('h2', { style: 'margin:0' }, t('التدفق النقدي الشهري')), h('div', { class: 'sp' }),
+      h('div', { class: 'legend' }, h('span', null, h('i', { style: 'background:#1e8449' }), t('محصّل (الفاتح = متوقع)')), h('span', null, h('i', { style: 'background:#c0392b' }), t('مدفوع (الفاتح = متوقع)')), h('span', null, h('i', { style: 'background:#0f3d5e' }), t('الرصيد التراكمي')))), box));
+    const list = S.invoices.filter(v => (!F.dir || v.direction === F.dir) && (F.st !== 'unpaid' || ['open', 'partial'].includes(v.status))).sort((a, b) => (a.due || a.date || '').localeCompare(b.due || b.date || ''));
+    const pay = v => formModal(v.direction === 'in' ? t('تسجيل تحصيل') : t('تسجيل دفعة'), [{ k: 'add', label: t('المبلغ'), type: 'num', req: true }, { k: 'date', label: t('التاريخ'), type: 'date' }],
+      { add: Math.max(0, num(v.amount) - num(v.paid)), date: today() }, async x => { await req('PATCH', '/api/c/invoices/' + enc(v.id), { paid: num(v.paid) + num(x.add), paidDate: x.date || today() }); toast(t('اتسجل'), 'good'); await refresh(); });
+    w.append(h('div', { class: 'card mt' }, h('div', { class: 'row' }, h('h2', { style: 'margin:0' }, t('الفواتير ({n})', { n: list.length })), h('div', { class: 'sp' }),
+      seg([['', t('الكل')], ['in', t('لنا')], ['out', t('علينا')]], F.dir, k => { F.dir = k; render(); }), seg([['unpaid', t('غير المسددة')], ['all', t('الكل')]], F.st, k => { F.st = k; render(); })),
+      h('div', { class: 'mt' }, table([
+        { l: t('الرقم'), v: v => h('span', { dir: 'ltr' }, v.number || '—') }, { l: t('النوع'), v: v => chip(v.direction === 'in' ? t('لنا') : t('علينا'), v.direction === 'in' ? 'c-grn' : 'c-red') },
+        { l: t('الجهة'), v: v => h('div', null, v.party || '', v.note ? h('div', { class: 'sub' }, v.note) : null), w: 160 }, { l: t('التاريخ'), v: v => v.date || '', n: true },
+        { l: t('الاستحقاق'), n: true, v: v => h('div', null, v.due || '—', ['open', 'partial'].includes(v.status) && v.due && v.due < today() ? h('div', null, chip(t('متأخر {n} يوم', { n: dayDiff(v.due, today()) }), 'c-red')) : null) },
+        { l: t('القيمة'), v: v => money(v.amount), n: true }, { l: t('المسدد'), v: v => money(v.paid), n: true }, { l: t('المتبقي'), v: v => money(Math.max(0, num(v.amount) - num(v.paid))), n: true },
+        { l: t('الحالة'), v: v => chip(IST()[v.status] || '', { paid: 'c-grn', partial: 'c-amb', cancelled: 'c-gry' }[v.status] || 'c-blu') },
+        { l: '', v: v => h('div', { class: 'acts' }, can('invoices') && ['open', 'partial'].includes(v.status) ? btn(v.direction === 'in' ? t('تحصيل') : t('دفع'), () => pay(v), 'ok sm') : null,
+          can('invoices') ? h('button', { class: 'icon-btn', title: t('تعديل'), onclick: () => formModal(t('تعديل الفاتورة'), invFields(), v, async x => { const p = diff(invFields(), x, v); if (!Object.keys(p).length) return; await req('PATCH', '/api/c/invoices/' + enc(v.id), p); toast(t('اتحفظ'), 'good'); await refresh(); }, { wide: true }) }, icon('edit', 16)) : null,
+          v.auto ? chip(t('من مستخلص'), 'c-blu') : null) }
+      ], list, { empty: t('لا توجد فواتير.') }))));
+    return w;
+  }
+
+  // ---------- schedule / Gantt ----------
+  const actFields = () => [{ k: 'code', label: t('كود النشاط'), dir: 'ltr', req: true }, { k: 'name', label: t('اسم النشاط'), req: true, span: 2 }, { k: 'wbs', label: 'WBS' },
+    { k: 'start', label: t('البداية'), type: 'date' }, { k: 'finish', label: t('النهاية'), type: 'date' }, { k: 'actStart', label: t('البداية الفعلية'), type: 'date' }, { k: 'actFinish', label: t('النهاية الفعلية'), type: 'date' },
+    { k: 'progress', label: t('نسبة الإنجاز %'), type: 'num' }, { k: 'preds', label: t('الأنشطة السابقة'), dir: 'ltr', ph: 'A100, A110 SS+2', span: 2, hint: t('اكتب كود النشاط والعلاقة (FS افتراضي) والتأخير بالأيام') },
+    { k: 'boqId', label: t('بند الـ BOQ'), type: 'select', opts: boqOpts(), span: 2 }, { k: 'responsible', label: t('المسؤول') }, { k: 'isMilestone', label: t('حدث رئيسي (Milestone)'), type: 'check' }];
+  function gantt(box, acts, cp) {
+    const list = acts.filter(a => a.start && a.finish);
+    if (!list.length) { box.replaceChildren(h('div', { class: 'empty' }, t('لا توجد أنشطة بتواريخ.'))); return; }
+    const rowH = 24, top = 34, nameW = Math.min(320, Math.max(180, (box.clientWidth || 900) * 0.3)), W = Math.max(720, box.clientWidth || 900), H = top + list.length * rowH + 10;
+    const dn = d => Date.parse(d) / 864e5, t0 = Math.min(...list.map(a => dn(a.blStart || a.start)), ...list.map(a => dn(a.start))) - 3, t1 = Math.max(...list.map(a => dn(a.blFinish || a.finish)), ...list.map(a => dn(a.finish))) + 3;
+    const X = d => nameW + (W - nameW - 10) * (d - t0) / Math.max(1, t1 - t0);
+    const ns = 'http://www.w3.org/2000/svg', svg = document.createElementNS(ns, 'svg'); svg.setAttribute('viewBox', `0 0 ${W} ${H}`); svg.setAttribute('width', W); svg.setAttribute('height', H); svg.style.direction = 'ltr';
+    const mk = (tg, a, txt) => { const e = document.createElementNS(ns, tg); for (const k in a) e.setAttribute(k, a[k]); if (txt != null) e.textContent = txt; svg.append(e); return e; };
+    const d0 = new Date(t0 * 864e5); d0.setUTCDate(1);
+    for (let d = new Date(d0); dn(d.toISOString()) < t1; d.setUTCMonth(d.getUTCMonth() + 1)) { const x = X(dn(d.toISOString())); if (x < nameW) continue; mk('line', { x1: x, x2: x, y1: 20, y2: H, stroke: '#e3e8ee' }); mk('text', { x: x + 3, y: 14, 'font-size': 10, fill: '#7a8794' }, d.toISOString().slice(0, 7)); }
+    const tx = X(Date.now() / 864e5); if (tx > nameW) { mk('line', { x1: tx, x2: tx, y1: 20, y2: H, stroke: '#c0392b', 'stroke-dasharray': '4 3' }); }
+    list.forEach((a, i) => {
+      const y = top + i * rowH, c = cp.byId[a.id] || {}, crit = c.critical;
+      if (i % 2) mk('rect', { x: 0, y: y - 4, width: W, height: rowH, fill: '#f8fafc' });
+      mk('text', { x: 6, y: y + 11, 'font-size': 11, fill: crit ? '#c0392b' : '#16212c' }, `${a.code} · ${a.name}`.slice(0, Math.floor(nameW / 6.2)));
+      if (a.blStart && a.blFinish) mk('rect', { x: X(dn(a.blStart)), y: y + 12, width: Math.max(2, X(dn(a.blFinish)) - X(dn(a.blStart))), height: 4, fill: '#9fb0bf' });
+      if (a.isMilestone || a.start === a.finish) { const x = X(dn(a.start)); mk('path', { d: `M${x} ${y}L${x + 6} ${y + 6}L${x} ${y + 12}L${x - 6} ${y + 6}Z`, fill: crit ? '#c0392b' : '#0f3d5e' }); }
+      else {
+        const x1 = X(dn(a.start)), x2 = X(dn(a.finish)), bw = Math.max(3, x2 - x1);
+        mk('rect', { x: x1, y: y + 1, width: bw, height: 10, rx: 2, fill: crit ? '#f3c3bc' : '#c7dbef' });
+        mk('rect', { x: x1, y: y + 1, width: bw * Math.min(1, num(a.progress) / 100), height: 10, rx: 2, fill: crit ? '#c0392b' : '#0f3d5e' });
+      }
+    });
+    box.replaceChildren(svg);
+  }
+  function vSchedule() {
+    const w = h('div'), acts = (S.activities || []).slice().sort((a, b) => (a.start || '').localeCompare(b.start || '') || String(a.code).localeCompare(String(b.code))), cp = C.cpm(acts);
+    const F = S.ui.sf || (S.ui.sf = { q: '', crit: false });
+    const imp = h('input', { type: 'file', accept: '.xer', hidden: true, onchange: async e => {
+      const f = e.target.files[0]; if (!f) return;
+      if (acts.length && !(await confirmBox(t('استيراد {x} هيستبدل الأنشطة الحالية ({n} نشاط) بأنشطة الملف. تكمل؟', { x: f.name, n: acts.length }), t('استيراد')))) { e.target.value = ''; return; }
+      const fd = new FormData(); fd.append('projectId', S.pid); fd.append('mode', 'replace'); fd.append('file', f);
+      const r = await act(() => req('POST', '/api/schedule/import', fd)); if (r) toast(t('اتستورد {n} نشاط', { n: r.count }), 'good'); e.target.value = '';
+    } });
+    w.append(head(t('الجدول الزمني (Gantt)'), t('استورد برنامجك من Primavera P6 (ملف XER) أو أضف الأنشطة يدوياً. النظام بيحسب المسار الحرج والفائض الكلي ويقارن بخط الأساس.'),
+      can('schedule') ? h('label', { class: 'btn' }, icon('upload', 16), t('استيراد XER من P6'), imp) : null,
+      newBtn('activities', t('نشاط جديد'), actFields, () => ({ start: today(), finish: today(), progress: 0 }), 'schedule'), ...exportBtns(`/api/reports/schedule?projectId=${enc(S.pid)}`, 'Schedule')));
+    const late = acts.filter(a => a.finish && a.finish < today() && num(a.progress) < 100).length;
+    const blF = acts.filter(a => a.blFinish).map(a => a.blFinish).sort().pop();
+    const slip = blF && cp.finish ? dayDiff(blF, cp.finish) : null;
+    w.append(h('div', { class: 'grid g4' }, kpi(t('عدد الأنشطة'), String(acts.length), t('{n} على المسار الحرج', { n: Object.values(cp.byId).filter(x => x.critical).length })),
+      kpi(t('تاريخ الانتهاء المتوقع'), cp.finish || '—', blF ? t('خط الأساس {d}', { d: blF }) : ''), kpi(t('الانحراف عن خط الأساس'), slip == null ? '—' : (slip > 0 ? '+' : '') + slip + ' ' + t('يوم'), null, slip > 0 ? 'bad' : 'good'),
+      kpi(t('أنشطة متأخرة'), String(late), t('عدّى تاريخ نهايتها ولم تكتمل'), late ? 'bad' : 'good')));
+    const q = F.q.toLowerCase();
+    const shown = acts.filter(a => (!F.crit || (cp.byId[a.id] || {}).critical) && (!q || (a.code + ' ' + a.name + ' ' + (a.wbs || '')).toLowerCase().includes(q)));
+    const box = h('div', { style: 'overflow:auto;max-height:620px' }); setTimeout(() => gantt(box, shown.slice(0, 400), cp), 0);
+    w.append(h('div', { class: 'card mt' }, h('div', { class: 'row' }, h('h2', { style: 'margin:0' }, 'Gantt'), h('div', { class: 'sp' }),
+      h('label', { class: 'chk' }, h('input', { type: 'checkbox', checked: F.crit, onchange: e => { F.crit = e.target.checked; render(); } }), t('المسار الحرج فقط')),
+      h('input', { placeholder: t('بحث بالكود أو الاسم'), value: F.q, style: 'width:200px', onchange: e => { F.q = e.target.value; render(); } }),
+      h('div', { class: 'legend' }, h('span', null, h('i', { style: 'background:#0f3d5e' }), t('منفّذ')), h('span', null, h('i', { style: 'background:#c0392b' }), t('حرج')), h('span', null, h('i', { style: 'background:#9fb0bf' }), t('خط الأساس')))), h('div', { class: 'mt' }, box)));
+    w.append(h('div', { class: 'card mt' }, h('h2', null, t('الأنشطة')), table([
+      { l: t('الكود'), v: a => h('span', { dir: 'ltr' }, a.code) }, { l: t('النشاط'), w: 220, v: a => h('div', null, a.name, a.wbs ? h('div', { class: 'sub' }, a.wbs) : null) },
+      { l: t('البداية'), v: a => a.start || '', n: true }, { l: t('النهاية'), v: a => a.finish || '', n: true }, { l: t('خط الأساس'), v: a => a.blFinish || '—', n: true },
+      { l: t('الإنجاز'), n: true, v: a => can('schedule') ? h('input', { value: num(a.progress), dir: 'ltr', style: 'width:64px', onchange: e => upd('activities', a.id, { progress: Math.max(0, Math.min(100, num(e.target.value))) }, t('اتحفظ')) }) : pct(num(a.progress)) },
+      { l: t('الفائض'), v: a => { const c = cp.byId[a.id]; return c ? h('span', { style: c.critical ? 'color:var(--red);font-weight:600' : '' }, f0(c.tf)) : '—'; }, n: true },
+      { l: t('السابق'), v: a => h('span', { class: 'sub', dir: 'ltr' }, (a.preds || '').slice(0, 60)) },
+      { l: '', v: a => rowActs('activities', a, actFields, t('تعديل النشاط'), 'schedule', a.code) }
+    ], shown.slice(0, 600), { empty: t('لا توجد أنشطة. استورد ملف XER أو أضف نشاط.'), rowClass: a => a.finish && a.finish < today() && num(a.progress) < 100 ? 'flag' : '' })));
+    return w;
+  }
+
+  // ---------- stores & equipment ----------
+  const MOVES = () => ({ in: t('وارد'), out: t('منصرف'), return: t('مرتجع'), adjust: t('تسوية جرد') });
+  const moveFields = () => [{ k: 'date', label: t('التاريخ'), type: 'date' }, { k: 'move', label: t('الحركة'), type: 'select', opts: Object.entries(MOVES()) }, { k: 'material', label: t('المادة'), req: true, span: 2 },
+    { k: 'qty', label: t('الكمية'), type: 'num', req: true }, { k: 'unit', label: t('الوحدة') }, { k: 'boqId', label: t('بند الـ BOQ'), type: 'select', opts: boqOpts(), span: 2 },
+    { k: 'location', label: t('المخزن / المكان') }, { k: 'party', label: t('المورد / المستلم') }, { k: 'ref', label: t('رقم إذن التسليم'), dir: 'ltr' }, { k: 'note', label: t('ملاحظة'), span: 'full' }];
+  const ESt = () => ({ active: t('شغالة'), idle: t('واقفة'), down: t('عطلانة'), offsite: t('خارج الموقع') });
+  const eqFields = () => [{ k: 'code', label: t('الكود'), dir: 'ltr' }, { k: 'name', label: t('اسم المعدة'), req: true, span: 2 }, { k: 'type', label: t('النوع') },
+    { k: 'ownership', label: t('الملكية'), type: 'select', opts: [['own', t('ملك الشركة')], ['rented', t('إيجار')]] }, { k: 'supplier', label: t('المؤجر') },
+    { k: 'rateHour', label: t('سعر الساعة'), type: 'num' }, { k: 'rateDay', label: t('سعر اليوم'), type: 'num' }, { k: 'status', label: t('الحالة'), type: 'select', opts: Object.entries(ESt()) },
+    { k: 'arrival', label: t('تاريخ الوصول'), type: 'date' }, { k: 'departure', label: t('تاريخ المغادرة'), type: 'date' }];
+  const logFields = () => [{ k: 'date', label: t('التاريخ'), type: 'date' }, { k: 'equipmentId', label: t('المعدة'), type: 'select', opts: [['', '—']].concat((S.equipment || []).map(e => [e.id, (e.code ? e.code + ' · ' : '') + e.name])), req: true },
+    { k: 'hours', label: t('ساعات التشغيل'), type: 'num' }, { k: 'idleHours', label: t('ساعات وقوف'), type: 'num' }, { k: 'downHours', label: t('ساعات عطل'), type: 'num' },
+    { k: 'operator', label: t('المشغّل') }, { k: 'activity', label: t('الشغل'), span: 2 }, { k: 'note', label: t('ملاحظة'), span: 'full' }];
+  function vStock() {
+    const w = h('div'), T2 = S.ui.st || (S.ui.st = { tab: 'stock' });
+    w.append(head(t('المخازن والمعدات'), t('حركة المواد في الموقع ورصيدها، وسجل تشغيل المعدات. توريدات أوامر الشراء بتدخل المخزن تلقائياً، وساعات المعدات المؤجرة بتتحسب تكلفة.'),
+      seg([['stock', t('المخازن')], ['equipment', t('المعدات')]], T2.tab, k => { T2.tab = k; render(); })));
+    if (T2.tab === 'stock') {
+      const bal = C.stockBalance(S.stock || []);
+      w.append(h('div', { class: 'row', style: 'margin-bottom:12px' }, newBtn('stock', t('حركة مخزن'), moveFields, () => ({ date: today(), move: 'out' }), 'stock'), ...exportBtns(`/api/reports/stock?projectId=${enc(S.pid)}`, 'Stock')));
+      w.append(h('div', { class: 'grid g4' }, kpi(t('أصناف في المخزن'), String(bal.filter(b => b.balance > 0).length)), kpi(t('حركات هذا الشهر'), String((S.stock || []).filter(x => monthOf(x.date) === monthOf(today())).length)), kpi(t('أصناف بالسالب'), String(bal.filter(b => b.balance < 0).length), t('منصرف أكثر من الوارد'), bal.some(b => b.balance < 0) ? 'bad' : 'good')));
+      w.append(h('div', { class: 'card mt' }, h('h2', null, t('الرصيد')), table([{ l: t('المادة'), v: b => b.material, w: 200 }, { l: t('الوحدة'), v: b => b.unit }, { l: t('وارد'), v: b => f2(b.inQty), n: true }, { l: t('منصرف'), v: b => f2(b.outQty), n: true },
+        { l: t('الرصيد'), v: b => h('b', { style: b.balance < 0 ? 'color:var(--red)' : '' }, f2(b.balance)), n: true }, { l: t('آخر حركة'), v: b => b.last || '', n: true }], bal, { empty: t('لا توجد حركات مخزن بعد.'), rowClass: b => b.balance < 0 ? 'flag' : '' })));
+      const list = (S.stock || []).slice().sort((a, b) => (b.date || '').localeCompare(a.date || ''));
+      w.append(h('div', { class: 'card mt' }, h('h2', null, t('الحركات ({n})', { n: list.length })), table([{ l: t('التاريخ'), v: x => x.date || '', n: true }, { l: t('الحركة'), v: x => chip(MOVES()[x.move] || '', x.move === 'out' ? 'c-amb' : x.move === 'in' ? 'c-grn' : '') },
+        { l: t('المادة'), v: x => x.material }, { l: t('الكمية'), v: x => f2(x.qty) + ' ' + (x.unit || ''), n: true }, { l: t('البند'), v: x => x.boqId ? boqLabel(boqOf(x.boqId)) : '—' },
+        { l: t('الجهة / المرجع'), v: x => h('div', null, x.party || '', h('div', { class: 'sub', dir: 'ltr' }, x.ref || '')) }, { l: '', v: x => rowActs('stock', x, moveFields, t('تعديل الحركة'), 'stock', x.material) }], list.slice(0, 500), { empty: t('لا توجد حركات.') })));
+    } else {
+      const logs = (S.equiplogs || []).slice().sort((a, b) => (b.date || '').localeCompare(a.date || ''));
+      const m = monthOf(today()), mh = id => logs.filter(l => l.equipmentId === id && monthOf(l.date) === m);
+      w.append(h('div', { class: 'row', style: 'margin-bottom:12px' }, newBtn('equipment', t('معدة جديدة'), eqFields, () => ({ ownership: 'rented', status: 'active', arrival: today() }), 'equipment'), newBtn('equiplogs', t('تسجيل تشغيل'), logFields, () => ({ date: today() }), 'equipment')));
+      w.append(h('div', { class: 'card' }, h('h2', null, t('المعدات ({n})', { n: (S.equipment || []).length })), table([
+        { l: t('المعدة'), v: e => h('div', null, h('strong', null, e.name), h('div', { class: 'sub', dir: 'ltr' }, e.code || '')) }, { l: t('الملكية'), v: e => chip(e.ownership === 'rented' ? t('إيجار') : t('ملك الشركة')) },
+        { l: t('الحالة'), v: e => chip(ESt()[e.status] || '', { active: 'c-grn', idle: 'c-amb', down: 'c-red' }[e.status] || '') },
+        { l: t('ساعات هذا الشهر'), v: e => f2(mh(e.id).reduce((a, l) => a + num(l.hours), 0)), n: true }, { l: t('وقوف + عطل'), v: e => f2(mh(e.id).reduce((a, l) => a + num(l.idleHours) + num(l.downHours), 0)), n: true },
+        { l: t('نسبة الاستغلال'), n: true, v: e => { const L = mh(e.id), w2 = L.reduce((a, l) => a + num(l.hours), 0), all = w2 + L.reduce((a, l) => a + num(l.idleHours) + num(l.downHours), 0); return all ? pct(w2 / all * 100) : '—'; } },
+        { l: '', v: e => rowActs('equipment', e, eqFields, t('تعديل المعدة'), 'equipment', e.name) }], S.equipment || [], { empty: t('لا توجد معدات مسجلة.') })));
+      w.append(h('div', { class: 'card mt' }, h('h2', null, t('سجل التشغيل')), table([{ l: t('التاريخ'), v: l => l.date || '', n: true }, { l: t('المعدة'), v: l => ((S.equipment || []).find(e => e.id === l.equipmentId) || {}).name || '' },
+        { l: t('تشغيل'), v: l => f2(l.hours), n: true }, { l: t('وقوف'), v: l => f2(l.idleHours), n: true }, { l: t('عطل'), v: l => f2(l.downHours), n: true }, { l: t('المشغّل'), v: l => l.operator || '' }, { l: t('الشغل'), v: l => l.activity || '' },
+        { l: '', v: l => rowActs('equiplogs', l, logFields, t('تعديل'), 'equipment', l.date) }], logs.slice(0, 400), { empty: t('لا يوجد تشغيل مسجل.') })));
+    }
+    return w;
+  }
+
+  // ---------- tasks & meetings ----------
+  const TST = () => ({ open: t('مفتوحة'), doing: t('جارية'), done: t('منتهية'), cancelled: t('ملغاة') });
+  const PRI = () => ({ low: t('منخفضة'), normal: t('عادية'), high: t('عالية') });
+  const peopleOpts = () => [['', '—']].concat((S.ui.people || []).map(p => [p.id, p.name]));
+  const taskFields = () => [{ k: 'title', label: t('المهمة'), req: true, span: 'full' }, { k: 'assigneeId', label: t('المسؤول'), type: 'select', opts: peopleOpts() }, { k: 'due', label: t('الموعد'), type: 'date' },
+    { k: 'priority', label: t('الأولوية'), type: 'select', opts: Object.entries(PRI()) }, { k: 'status', label: t('الحالة'), type: 'select', opts: Object.entries(TST()) },
+    { k: 'meetingId', label: t('من اجتماع'), type: 'select', opts: [['', '—']].concat((S.meetings || []).map(m => [m.id, (m.date || '') + ' · ' + m.title])), span: 2 }, { k: 'note', label: t('ملاحظات'), type: 'textarea', span: 'full' }];
+  const meetFields = () => [{ k: 'date', label: t('التاريخ'), type: 'date' }, { k: 'title', label: t('العنوان'), req: true, span: 2 }, { k: 'type', label: t('النوع'), ph: t('أسبوعي مع الاستشاري، تنسيق…') },
+    { k: 'location', label: t('المكان') }, { k: 'nextDate', label: t('الاجتماع القادم'), type: 'date' }, { k: 'attendees', label: t('الحضور'), type: 'textarea', span: 'full', rows: 2 }, { k: 'minutes', label: t('المحضر والقرارات'), type: 'textarea', span: 'full', rows: 6 }];
+  function vTasks() {
+    if (!S.ui.peopleLoaded) { S.ui.peopleLoaded = true; req('GET', '/api/people').then(p => { S.ui.people = p; render(); }).catch(() => {}); }
+    const w = h('div'), F = S.ui.tf || (S.ui.tf = { tab: 'tasks', who: 'all', st: 'active' });
+    w.append(head(t('المهام والاجتماعات'), t('كل مهمة بمسؤول وموعد، ومحاضر الاجتماعات بقراراتها ومهامها.'), seg([['tasks', t('المهام')], ['meetings', t('الاجتماعات')]], F.tab, k => { F.tab = k; render(); })));
+    if (F.tab === 'tasks') {
+      const all = S.tasks || [], openT = all.filter(x => !['done', 'cancelled'].includes(x.status));
+      w.append(h('div', { class: 'row', style: 'margin-bottom:12px' }, newBtn('tasks', t('مهمة جديدة'), taskFields, () => ({ priority: 'normal', status: 'open', due: today() }), 'tasks'), ...exportBtns(`/api/reports/tasks?projectId=${enc(S.pid)}`, 'Tasks')));
+      w.append(h('div', { class: 'grid g4' }, kpi(t('مفتوحة'), String(openT.length)), kpi(t('متأخرة'), String(openT.filter(x => x.due && x.due < today()).length), null, openT.some(x => x.due && x.due < today()) ? 'bad' : 'good'),
+        kpi(t('مهامي'), String(openT.filter(x => x.assigneeId === S.me.id).length)), kpi(t('انتهت هذا الشهر'), String(all.filter(x => x.status === 'done' && monthOf(x.doneAt) === monthOf(today())).length))));
+      const list = all.filter(x => (F.who !== 'me' || x.assigneeId === S.me.id) && (F.st === 'all' || !['done', 'cancelled'].includes(x.status))).sort((a, b) => (a.due || '9').localeCompare(b.due || '9'));
+      const canEdit = x => can('tasks') || x.assigneeId === S.me.id;
+      w.append(h('div', { class: 'card mt' }, h('div', { class: 'row' }, h('h2', { style: 'margin:0' }, t('المهام ({n})', { n: list.length })), h('div', { class: 'sp' }),
+        seg([['all', t('الكل')], ['me', t('مهامي')]], F.who, k => { F.who = k; render(); }), seg([['active', t('المفتوحة')], ['all', t('الكل')]], F.st, k => { F.st = k; render(); })),
+        h('div', { class: 'mt' }, table([
+          { l: t('المهمة'), w: 240, v: x => h('div', null, h('strong', null, x.title), x.note ? h('div', { class: 'sub' }, x.note.slice(0, 160)) : null, x.meetingId ? h('div', { class: 'sub' }, '📋 ' + (((S.meetings || []).find(m => m.id === x.meetingId) || {}).title || '')) : null) },
+          { l: t('المسؤول'), v: x => x.assigneeName || '—' }, { l: t('الموعد'), n: true, v: x => h('div', null, x.due || '—', !['done', 'cancelled'].includes(x.status) && x.due && x.due < today() ? h('div', null, chip(t('متأخرة'), 'c-red')) : null) },
+          { l: t('الأولوية'), v: x => chip(PRI()[x.priority || 'normal'], x.priority === 'high' ? 'c-red' : x.priority === 'low' ? '' : 'c-blu') },
+          { l: t('الحالة'), v: x => canEdit(x) ? h('select', { onchange: e => upd('tasks', x.id, { status: e.target.value }, t('اتحفظ')) }, Object.entries(TST()).map(([k, l]) => h('option', { value: k, selected: (x.status || 'open') === k }, l))) : chip(TST()[x.status || 'open']) },
+          { l: '', v: x => rowActs('tasks', x, taskFields, t('تعديل المهمة'), 'tasks', x.title) }
+        ], list, { empty: t('لا توجد مهام.'), rowClass: x => x.status === 'done' || x.status === 'cancelled' ? 'muted' : '' }))));
+    } else {
+      w.append(h('div', { class: 'row', style: 'margin-bottom:12px' }, newBtn('meetings', t('محضر اجتماع جديد'), meetFields, () => ({ date: today() }), 'meetings')));
+      const list = (S.meetings || []).slice().sort((a, b) => (b.date || '').localeCompare(a.date || ''));
+      if (!list.length) w.append(h('div', { class: 'card empty' }, t('لا توجد اجتماعات مسجلة.')));
+      for (const m of list) {
+        const tk = (S.tasks || []).filter(x => x.meetingId === m.id);
+        w.append(h('div', { class: 'card mt' }, h('div', { class: 'row' }, h('div', null, h('h2', { style: 'margin:0' }, m.title), h('div', { class: 'sub' }, [m.date, m.type, m.location, m.nextDate ? t('القادم: {d}', { d: m.nextDate }) : ''].filter(Boolean).join(' · '))), h('div', { class: 'sp' }),
+          can('tasks') ? btn(t('+ مهمة من الاجتماع'), () => formModal(t('مهمة جديدة'), taskFields(), { meetingId: m.id, priority: 'normal', status: 'open' }, async x => { await req('POST', '/api/c/tasks', { ...x, projectId: S.pid }); toast(t('اتسجل'), 'good'); await refresh(); }, { wide: true }), 'sm') : null,
+          rowActs('meetings', m, meetFields, t('تعديل المحضر'), 'meetings', m.title)),
+          m.attendees ? h('p', { class: 'sub mt' }, t('الحضور: {x}', { x: m.attendees })) : null, m.minutes ? h('div', { class: 'raw mt', style: 'max-height:none' }, m.minutes) : null,
+          tk.length ? h('div', { class: 'mt' }, table([{ l: t('المهمة'), v: x => x.title }, { l: t('المسؤول'), v: x => x.assigneeName || '—' }, { l: t('الموعد'), v: x => x.due || '—', n: true }, { l: t('الحالة'), v: x => chip(TST()[x.status || 'open']) }], tk, { compact: true })) : null));
+      }
+    }
     return w;
   }
 

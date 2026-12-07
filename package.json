@@ -1,6 +1,6 @@
 {
   "name": "site-ledger",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "description": "Site Ledger — multi-company construction site control system",
   "main": "server.js",
   "private": true,
