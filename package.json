@@ -1,18 +1,25 @@
 {
   "name": "site-ledger",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "description": "Site Ledger — multi-company construction site control system",
   "main": "server.js",
+  "private": true,
   "scripts": {
-    "start": "node --disable-warning=ExperimentalWarning --env-file-if-exists=.env server.js",
-    "create-owner": "node scripts/create-owner.js"
+    "start": "node --env-file-if-exists=.env server.js",
+    "test": "node --test --test-concurrency=1 tests/*.test.mjs",
+    "create-owner": "node --env-file-if-exists=.env scripts/create-owner.js",
+    "backup": "node --env-file-if-exists=.env scripts/backup.js",
+    "restore": "node --env-file-if-exists=.env scripts/restore.js"
   },
   "dependencies": {
-    "express": "^4.22.3",
-    "multer": "^2.5.0"
+    "@fontsource/ibm-plex-sans-arabic": "^5.2.0",
+    "exceljs": "^4.4.0",
+    "express": "^4.22.1",
+    "multer": "^2.0.2",
+    "pg": "^8.16.0",
+    "puppeteer-core": "^24.0.0"
   },
-  "private": true,
   "engines": {
-    "node": ">=22.16"
+    "node": ">=22"
   }
 }

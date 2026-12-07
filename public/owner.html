@@ -3,20 +3,21 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>لوحة مالك المنصة · سجل الموقع</title>
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Arabic:wght@400;500;600;700&family=Inter:wght@400;600&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="/app.css">
+<meta name="robots" content="noindex">
+<title>Site Ledger · Platform</title>
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/css/app.css">
 </head>
 <body>
-<header>
-  <div class="brand">سجل الموقع<span>لوحة مالك المنصة</span></div>
-  <div id="who"></div>
-  <button id="logout" type="button">خروج</button>
-</header>
-<main id="view"><div class="empty">جارٍ التحميل…</div></main>
-<div class="toast" id="toast" role="status"></div>
-<script src="/api.js"></script>
-<script src="/owner.js"></script>
+<div class="shell">
+  <aside class="side" id="side"></aside>
+  <div class="main">
+    <header class="top" id="top"></header>
+    <main class="view" id="view"><div class="empty">…</div></main>
+  </div>
+</div>
+<script src="/js/i18n.js"></script>
+<script src="/js/ui.js"></script>
+<script src="/js/owner.js"></script>
 </body>
 </html>

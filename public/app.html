@@ -3,38 +3,22 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>سجل الموقع · Site Ledger</title>
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Arabic:wght@400;500;600;700&family=Inter:wght@400;600&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="/app.css">
+<meta name="robots" content="noindex">
+<title>Site Ledger · سجل الموقع</title>
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/css/app.css">
 </head>
 <body>
-<header>
-  <div class="brand">سجل الموقع<span>Site Ledger</span></div>
-  <span class="co" id="company"></span>
-  <select id="proj" aria-label="المشروع"></select>
-  <button id="newProj" type="button">+ مشروع</button>
-  <div id="who"></div>
-  <a class="hl" href="#account">حسابي</a>
-  <button id="logout" type="button">خروج</button>
-</header>
-<nav id="tabs" aria-label="الأقسام">
-  <a href="#dash" data-t="dash">لوحة الإدارة</a>
-  <a href="#inbox" data-t="inbox">الإدخال والاعتماد</a>
-  <a href="#plan" data-t="plan">التخطيط</a>
-  <a href="#tech" data-t="tech">المكتب الفني</a>
-  <a href="#exec" data-t="exec">التنفيذ</a>
-  <a href="#proc" data-t="proc">المشتريات</a>
-  <a href="#docs" data-t="docs">المستندات والمراسلات</a>
-  <a href="#files" data-t="files">الملفات والأرشيف</a>
-  <a href="#alerts" data-t="alerts">الأخطاء والتنبيهات</a>
-  <a href="#setup" data-t="setup">الإعدادات</a>
-  <a href="#users" data-t="users" data-perm="manageUsers">المستخدمون والصلاحيات</a>
-  <a href="#audit" data-t="audit" data-perm="audit">سجل التعديلات</a>
-</nav>
-<main id="view"><div class="empty">جارٍ تحميل البيانات…</div></main>
-<div class="toast" id="toast" role="status"></div>
-<script src="/api.js"></script>
-<script src="/app.js"></script>
+<div class="shell">
+  <aside class="side" id="side"></aside>
+  <div class="main">
+    <header class="top" id="top"></header>
+    <main class="view" id="view"><div class="empty">…</div></main>
+  </div>
+</div>
+<script src="/js/i18n.js"></script>
+<script src="/js/ui.js"></script>
+<script src="/js/calc.js"></script>
+<script src="/js/app.js"></script>
 </body>
 </html>
